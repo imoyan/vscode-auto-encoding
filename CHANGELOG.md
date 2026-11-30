@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-11-30
+
+### Added
+- Added encoding detection for ISO-2022-JP and BOM-less UTF-16, fallback detection for Windows-1252 and ISO-8859-1, and opt-in detection for GB18030, Big5, and EUC-KR.
+- Added an encoding action to the editor title bar and expanded decoded previews in the single-file conversion picker.
+- Enabled single-file conversion and Undo for saved local files outside the workspace.
+
+### Changed
+- Simplified the status bar and limited Explorer encoding badges to rule boundaries by default while preserving Git decoration colors.
+- Improved automatic reopening decisions and file read performance, and discarded pending reads when editors close.
+- Replaced `autoEncoding.showExplorerBadges` with `autoEncoding.explorerBadges`. Use `none` to keep badges disabled or `all` to show badges on all matching files.
+
+### Fixed
+- Reported non-empty ASCII files without a BOM as mismatches under UTF-8 BOM rules.
+- Validated local files on the same open handles used to read or write them.
+
 ## [0.2.2] - 2026-11-26
 
 ### Fixed

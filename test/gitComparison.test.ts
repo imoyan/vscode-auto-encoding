@@ -14,10 +14,14 @@ const bundle = build({
   platform: "node", format: "cjs", external: ["vscode"],
 });
 
+function normalizeFileFsPath(value: string): string {
+  return /^[A-Z]:[\\/]/.test(value) ? `${value.slice(0, 1).toLowerCase()}${value.slice(1)}` : value;
+}
+
 class Uri {
   public constructor(public scheme: string, public path: string, public query = "", public fragment = "") {}
   public get fsPath(): string { return this.path; }
-  public static file(value: string): Uri { return new Uri("file", value); }
+  public static file(value: string): Uri { return new Uri("file", normalizeFileFsPath(value)); }
   public with(change: { query?: string; fragment?: string }): Uri {
     return new Uri(this.scheme, this.path, change.query ?? this.query, change.fragment ?? this.fragment);
   }

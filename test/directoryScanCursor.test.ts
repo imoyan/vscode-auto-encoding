@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { Dirent } from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { DirectoryScanCursor } from "../src/directoryScanCursor.js";
 
@@ -26,7 +27,7 @@ test("50,000 files are traversed once with a one-entry lookahead", async () => {
     for (let offset = 0; offset < 50_000; offset += 100) {
       const page = await h.cursor.peek(100, () => false);
       assert.equal(page.paths.length, 100);
-      assert.equal(page.paths[0], `/fixture/${offset}`);
+      assert.equal(page.paths[0], path.join("/fixture", String(offset)));
       assert.equal(page.complete, offset === 49_900);
       assert.ok(h.stats().reads <= offset + 102);
       h.cursor.commit(page.paths.length);
@@ -41,12 +42,12 @@ test("uncommitted and cancelled pages replay without rewinding the directory", a
     const partial = await h.cursor.peek(100, () => h.stats().reads >= 5);
     assert.equal(partial.paths.length, 5);
     const first = await h.cursor.peek(100, () => false);
-    assert.equal(first.paths[0], "/fixture/0");
+    assert.equal(first.paths[0], path.join("/fixture", "0"));
     const before = h.stats().reads;
     assert.deepEqual(await h.cursor.peek(100, () => false), first);
     assert.equal(h.stats().reads, before);
     h.cursor.commit(100);
-    assert.equal((await h.cursor.peek(100, () => false)).paths[0], "/fixture/100");
+    assert.equal((await h.cursor.peek(100, () => false)).paths[0], path.join("/fixture", "100"));
   } finally { await h.cursor.dispose(); }
   assert.equal(h.stats().closes, 1);
 });
@@ -64,7 +65,7 @@ test("directory-only trees have bounded metadata work and release their open han
 test("permission failures skip one subtree and remain replayable until committed", async () => {
   let rootRead = 0;
   const cursor = new DirectoryScanCursor("/root", () => false, async directory => {
-    if (directory.endsWith("/locked")) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    if (path.basename(directory) === "locked") throw Object.assign(new Error("denied"), { code: "EACCES" });
     let index = 0;
     return { close: async () => {}, read: async () => {
       if (directory === "/root") {
@@ -76,8 +77,8 @@ test("permission failures skip one subtree and remain replayable until committed
   });
   try {
     const page = await cursor.peek(100, () => false);
-    assert.deepEqual(page.paths, ["/root/healthy/a.txt"]);
-    assert.deepEqual(page.unreadable, ["/root/locked"]);
+    assert.deepEqual(page.paths, [path.join("/root", "healthy", "a.txt")]);
+    assert.deepEqual(page.unreadable, [path.join("/root", "locked")]);
     assert.equal(page.complete, true);
     assert.deepEqual(await cursor.peek(100, () => false), page);
     cursor.commit(page.paths.length);

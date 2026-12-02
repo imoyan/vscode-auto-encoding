@@ -1,5 +1,3 @@
-// Extension activation entry point wiring commands, watchers, and editor lifecycle events.
-
 import * as vscode from "vscode";
 import { SerialTaskQueue } from "./coalescingTask.js";
 import { ConversionManager } from "./conversion.js";

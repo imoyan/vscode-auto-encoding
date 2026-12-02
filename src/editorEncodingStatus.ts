@@ -1,5 +1,3 @@
-// Editor diagnostics and status bar presentation for file, Git, and comparison views.
-
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";

@@ -63,7 +63,6 @@ export function activeConversionState(context: vscode.ExtensionContext): vscode.
         try {
           await context.workspaceState.update(EMPTY_WINDOW_ID_KEY, id);
         } catch {
-          // Keep in-memory window identity when workspaceState cannot persist.
         }
       }
       await context.globalState.update(`${key}:${id}`, value);
@@ -108,7 +107,6 @@ export async function pruneEmptyWindowBackups(context: vscode.ExtensionContext):
     try {
       sortKey = path.basename(vscode.Uri.parse(session).path);
     } catch {
-      // Keep raw session string fallback for deterministic ordering.
     }
     evictable.push({ windowId, session, sortKey });
   }
@@ -174,14 +172,34 @@ export async function readBackupRecord(uri: vscode.Uri): Promise<BackupRecord | 
     typeof candidate.convertedHash !== "string" ||
     typeof candidate.recoveryRequired !== "boolean" ||
     typeof candidate.sourceEncoding !== "string" ||
-    typeof candidate.targetEncoding !== "string"
+    typeof candidate.targetEncoding !== "string" ||
+    typeof candidate.originalSize !== "number" ||
+    typeof candidate.convertedSize !== "number"
   ) {
     return undefined;
   }
   if (!validStoredConversionSizes(candidate.originalSize, candidate.convertedSize)) {
     return undefined;
   }
-  return candidate as unknown as BackupRecord;
+  return {
+    version: 1,
+    originalUri: candidate.originalUri,
+    resolvedUri: candidate.resolvedUri,
+    conversionRootUri: candidate.conversionRootUri,
+    ...(typeof candidate.workspaceRootUri === "string"
+      ? { workspaceRootUri: candidate.workspaceRootUri }
+      : {}),
+    ...(candidate.standalone !== undefined ? { standalone: candidate.standalone } : {}),
+    relativePath: candidate.relativePath,
+    backupFile: candidate.backupFile,
+    originalHash: candidate.originalHash,
+    convertedHash: candidate.convertedHash,
+    originalSize: candidate.originalSize,
+    convertedSize: candidate.convertedSize,
+    recoveryRequired: candidate.recoveryRequired,
+    sourceEncoding: candidate.sourceEncoding,
+    targetEncoding: candidate.targetEncoding,
+  };
 }
 
 /** Native VS Code can expose its local profile storage as vscode-userdata. */
@@ -192,7 +210,6 @@ export async function readBackupResource(
   const localUri = uri.scheme === "vscode-userdata" && !uri.authority && !vscode.env.remoteName
     ? uri.with({ scheme: "file" })
     : uri;
-  // Keep bounded, no-follow reads; never map remote/provider paths to local disk.
   return readStableResource(localUri, maxSize, () => false);
 }
 
@@ -226,6 +243,5 @@ export async function deleteIfPresent(uri: vscode.Uri, recursive = false): Promi
   try {
     await vscode.workspace.fs.delete(uri, { recursive });
   } catch {
-    // A missing or already-cleaned temporary backup needs no further action.
   }
 }

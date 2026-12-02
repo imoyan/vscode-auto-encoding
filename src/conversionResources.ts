@@ -66,7 +66,6 @@ export async function reopenCleanDocument(uri: vscode.Uri, encoding: string): Pr
     try {
       await vscode.workspace.openTextDocument(uri, { encoding: reopenEncoding });
     } catch {
-      // The bytes are already converted; a concurrent edit may prevent reopening.
     }
   }
 }

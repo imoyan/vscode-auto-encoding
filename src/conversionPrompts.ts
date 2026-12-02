@@ -1,5 +1,3 @@
-// Shared conversion selection types, QuickPick prompts, and auto-source resolution helpers.
-
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
 import {
@@ -141,7 +139,6 @@ export async function pickConversionPreset(options: {
     };
   };
 
-  // Hide "current encoding + keep EOL" for single files to avoid no-op choices.
   const eligible = ENCODINGS.filter((encoding) => encoding.id !== currentEncodingHint);
   const commonEncodings = [
     ...eligible.filter((encoding) => encoding.id === ruleEncoding),
@@ -286,7 +283,6 @@ export async function isLosslessRoundTrip(
           return { valid: true, text };
         }
       } catch {
-        // Invalid Shift JIS bytes fall through to invalid.
       }
     }
     return { valid: false };
@@ -438,10 +434,11 @@ export async function pickSingleSourceEncoding(
     if (classificationSet.has(id)) tags.push(t("Candidate"));
     if (id === openEncoding) tags.push(t("Current view"));
     if (id === ruleEncoding) tags.push(t("Rule target"));
+    const candidateText = candidateResults.get(id);
     return {
       label: encodingInfo(id).label,
       description: tags.join(" · "),
-      detail: info?.preview ?? previewText(candidateResults.get(id)!),
+      detail: info?.preview ?? (candidateText !== undefined ? previewText(candidateText) : ""),
       encoding: id,
     };
   });

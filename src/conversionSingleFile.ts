@@ -1,5 +1,3 @@
-// Single-file conversion inspection, source disambiguation, and confirmation flow.
-
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";

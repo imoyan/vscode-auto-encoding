@@ -1,5 +1,3 @@
-// Shared editor encoding state, caches, active tab/comparison discovery, and formatting helpers.
-
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
 import { type EncodingClassification } from "./scanCore.js";
@@ -102,7 +100,6 @@ const openingPromises = new Map<
   string,
   { readonly promise: Promise<void>; readonly resolve: () => void }
 >();
-// Sides the user deliberately reopened on their own (e.g. to inspect a conversion commit).
 export const manualSides = new Set<string>();
 export const pendingAlignHints = new Map<string, vscode.Uri>();
 

@@ -1,5 +1,3 @@
-// Explorer file and folder badge decorations for encoding rules without overriding Git colors.
-
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
 import { encodingInfo, findFolderRegistration, findMatchingRule } from "./rules.js";

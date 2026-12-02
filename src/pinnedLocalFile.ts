@@ -64,8 +64,8 @@ async function captureAncestorPins(realRoot: string, relativeFile: string): Prom
   }
   pins.push({ path: current, dev: rootStat.dev, ino: rootStat.ino });
 
-  for (let i = 0; i < parts.length - 1; i += 1) {
-    current = path.join(current, parts[i]!);
+  for (const part of parts.slice(0, -1)) {
+    current = path.join(current, part);
     const stat = await fs.lstat(current, { bigint: true });
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
       return undefined;
@@ -150,8 +150,6 @@ export class PinnedLocalFile {
       const ancestors = await captureAncestorPins(realRoot, relative);
       if (!ancestors) return undefined;
 
-      // Do not truncate or create anything at open. Validate the opened file
-      // and its current name before reading, and keep using this descriptor.
       const flags = (writable ? fsConstants.O_RDWR : fsConstants.O_RDONLY) |
         fsConstants.O_NONBLOCK | (fsConstants.O_NOFOLLOW ?? 0);
       handle = await fs.open(realFile, flags);

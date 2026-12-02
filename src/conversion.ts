@@ -368,7 +368,6 @@ export class ConversionManager {
       try {
         await deleteStoredBackupSession(this.context.globalStorageUri, rollback.failedSession);
       } catch {
-        // An unreferenced empty session is only leftover storage.
       }
     }
     return saved && !referenced;
@@ -472,6 +471,7 @@ export class ConversionManager {
               counts.skippedChanged += 1;
               continue;
             }
+            const pinnedFile = file;
             const serial = String(index + 1).padStart(6, "0");
             const backupFile = `${serial}.bin`;
             const backupUri = vscode.Uri.joinPath(sessionUri, backupFile);
@@ -502,7 +502,7 @@ export class ConversionManager {
               isCurrent: async () =>
                 (await candidatePathIsCurrent(candidate)) &&
                 !isDirty(candidate.uri, candidate.writeUri) &&
-                (await file!.isCurrent()),
+                (await pinnedFile.isCurrent()),
               registerBackup: async () => {
                 if (!backupRegistered) {
                   await state.update(LAST_BACKUP_KEY, sessionUri.toString());
@@ -513,7 +513,7 @@ export class ConversionManager {
                 await state.update(PROTECTED_BACKUP_KEY, sessionUri.toString());
                 await writeJsonAtomic(recordUri, { ...record, recoveryRequired: true });
               },
-              writeTarget: async () => file!.writeConverted(prepared.converted),
+              writeTarget: async () => pinnedFile.writeConverted(prepared.converted),
               recoverTarget: async () => {
                 throw new Error("Retaining backup because immediate recovery cannot be guaranteed safely.");
               },

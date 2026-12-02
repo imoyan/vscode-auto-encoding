@@ -1,5 +1,3 @@
-// Pre-save encoding and replacement-character warnings for local file documents.
-
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";

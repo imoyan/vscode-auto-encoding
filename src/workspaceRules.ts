@@ -12,8 +12,6 @@ import { t } from "./l10n.js";
 export const CONFIGURATION_SECTION = "autoEncoding";
 export const RULES_SETTING = "rules";
 
-// VS Code returns fresh configuration objects. Cache by workspace URI until its
-// configuration or folder membership changes, rather than by array identity.
 const settings = new Map<string, Map<string, unknown>>();
 let limitNotified = false;
 

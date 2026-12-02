@@ -170,7 +170,6 @@ export async function writeConversionIfCurrent(
       await steps.recoverTarget();
       await steps.markTargetCompleted?.();
     } catch {
-      // Keep the registered backup available when immediate recovery also fails.
       recoveryFailed = true;
     }
     throw new ConversionTargetWriteError(error, recoveryFailed);
@@ -287,7 +286,8 @@ function replaceShiftJisLineEndings(
   let spanStart = 0;
   let totalLength = 0;
   for (let index = 0; index < bytes.length; index += 1) {
-    const byte = bytes[index]!;
+    const byte = bytes[index];
+    if (byte === undefined) break;
     if (((byte >= 0x81 && byte <= 0x9f) || (byte >= 0xe0 && byte <= 0xfc)) && index + 1 < bytes.length) {
       index += 1;
       continue;

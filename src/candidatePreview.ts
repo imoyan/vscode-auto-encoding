@@ -1,5 +1,3 @@
-// Natural-text scoring, candidate ranking, and diff-focused line preview helpers.
-
 const MAX_SCORE_SAMPLES = 2_048;
 const DEFAULT_MAX_PREVIEW_LENGTH = 100;
 const LINE_WINDOW_LEAD = 20;
@@ -185,7 +183,8 @@ export function scoreDecodedText(text: string): DecodedTextScore {
   let prevCategory: CharCategory = "ascii";
 
   for (let i = 0; i < limit && sampledCount < MAX_SCORE_SAMPLES; ) {
-    const cp = text.codePointAt(i)!;
+    const cp = text.codePointAt(i);
+    if (cp === undefined) break;
     const step = cp > 0xffff ? 2 : 1;
 
     if (cp < 0x80) {
@@ -281,7 +280,8 @@ export function scoreDecodedText(text: string): DecodedTextScore {
 function sanitizeAndCompact(segment: string, maxLength: number): string {
   const chars: string[] = [];
   for (let i = 0; i < segment.length; ) {
-    const cp = segment.codePointAt(i)!;
+    const cp = segment.codePointAt(i);
+    if (cp === undefined) break;
     const step = cp > 0xffff ? 2 : 1;
     const control = isUnexpectedC0Control(cp) || (cp >= 0x80 && cp <= 0x9f);
     chars.push(control ? "\uFFFD" : segment.slice(i, i + step));
@@ -346,7 +346,6 @@ function formatSpanPreview(
 
   if (clampedFocus > contentStart && clampedFocus - contentStart > LINE_WINDOW_TRIGGER) {
     sliceStart = Math.max(contentStart, clampedFocus - LINE_WINDOW_LEAD);
-    // Avoid starting in the middle of a surrogate pair.
     const startCode = text.charCodeAt(sliceStart);
     if (startCode >= 0xdc00 && startCode <= 0xdfff && sliceStart > contentStart) {
       sliceStart -= 1;
@@ -371,14 +370,18 @@ function findFirstLineDiffOffset(
   entries: ReadonlyArray<{ readonly text: string }>,
   spans: readonly LineSpan[],
 ): number {
-  const baseText = entries[0]!.text;
-  const baseSpan = spans[0]!;
+  const firstEntry = entries[0];
+  const baseSpan = spans[0];
+  if (!firstEntry || !baseSpan) return -1;
+  const baseText = firstEntry.text;
   const baseLen = baseSpan.end - baseSpan.start;
   let earliestDiff = -1;
 
   for (let k = 1; k < entries.length; k += 1) {
-    const text = entries[k]!.text;
-    const span = spans[k]!;
+    const entry = entries[k];
+    const span = spans[k];
+    if (!entry || !span) continue;
+    const text = entry.text;
     const len = span.end - span.start;
     const minLen = Math.min(baseLen, len);
     const scanLimit = earliestDiff >= 0 ? Math.min(minLen, earliestDiff) : minLen;
@@ -446,9 +449,10 @@ function extractCandidatePreviews(
   entries: ReadonlyArray<{ readonly encoding: string; readonly text: string }>,
   options: CandidatePreviewOptions = {},
 ): string[] {
-  if (entries.length === 0) return [];
+  const firstEntry = entries[0];
+  if (!firstEntry) return [];
   if (entries.length === 1) {
-    return [extractNonAsciiPreview(entries[0]!.text, options)];
+    return [extractNonAsciiPreview(firstEntry.text, options)];
   }
 
   const maxLength = options.maxLength ?? DEFAULT_MAX_PREVIEW_LENGTH;
@@ -458,9 +462,9 @@ function extractCandidatePreviews(
   let firstNonAscii: { readonly lineNumber: number; readonly spans: readonly LineSpan[] } | undefined;
   let firstNonEmpty: { readonly lineNumber: number; readonly spans: readonly LineSpan[] } | undefined;
 
-  while (entries.some((entry, idx) => offsets[idx]! < entry.text.length)) {
+  while (entries.some((entry, idx) => (offsets[idx] ?? entry.text.length) < entry.text.length)) {
     const spans = entries.map((entry, idx) => {
-      const offset = offsets[idx]!;
+      const offset = offsets[idx] ?? entry.text.length;
       if (offset >= entry.text.length) {
         return {
           start: entry.text.length,
@@ -486,7 +490,8 @@ function extractCandidatePreviews(
       const diffOffset = findFirstLineDiffOffset(entries, spans);
       if (diffOffset >= 0) {
         return entries.map((entry, idx) => {
-          const span = spans[idx]!;
+          const span = spans[idx];
+          if (!span) return emptyPreviewText(prefix);
           const focusIndex = span.start + Math.min(diffOffset, span.end - span.start);
           return formatSpanPreview(entry.text, span, focusIndex, lineNumber, maxLength, prefix);
         });
@@ -498,7 +503,8 @@ function extractCandidatePreviews(
 
   if (firstNonAscii) {
     return entries.map((entry, idx) => {
-      const span = firstNonAscii.spans[idx]!;
+      const span = firstNonAscii.spans[idx];
+      if (!span) return emptyPreviewText(prefix);
       const focusIndex =
         span.firstNonAscii >= 0
           ? span.firstNonAscii
@@ -518,8 +524,8 @@ function extractCandidatePreviews(
 
   if (firstNonEmpty) {
     return entries.map((entry, idx) => {
-      const span = firstNonEmpty.spans[idx]!;
-      if (span.firstNonWs < 0) return emptyPreviewText(prefix);
+      const span = firstNonEmpty.spans[idx];
+      if (!span || span.firstNonWs < 0) return emptyPreviewText(prefix);
       return formatSpanPreview(
         entry.text,
         span,
@@ -548,7 +554,7 @@ export function rankDecodedCandidates(
     return {
       encoding: entry.encoding,
       text: entry.text,
-      preview: previews[originalIndex]!,
+      preview: previews[originalIndex] ?? emptyPreviewText(options.previewPrefix),
       score,
       avgScore,
       nonAsciiCount,

@@ -1,5 +1,3 @@
-// Public facade for editor encoding state, detection, reopening, diagnostics, status bar, and inspection UI.
-
 export {
   type FileEncodingInspection,
   UNCONFIRMED_RULE_MESSAGE,

@@ -1,5 +1,3 @@
-// Interactive QuickPick encoding inspection, ranked candidate previews, and line-ending reporting.
-
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
@@ -141,17 +139,22 @@ function expectedActionLabel(
   match: RuleMatch | undefined,
 ): string {
   const encodings = [...new Set(resolutions.flatMap((res) => (res.encoding ? [res.encoding] : [])))];
-  if (resolutions.some((res) => res.keepCurrentEncoding) && encodings.length === 1) {
-    return t("$(check) Reopen detected side as {0}", encodingInfo(encodings[0]!).label);
+  const [firstEncoding, secondEncoding] = encodings;
+  if (
+    resolutions.some((res) => res.keepCurrentEncoding) &&
+    encodings.length === 1 &&
+    firstEncoding !== undefined
+  ) {
+    return t("$(check) Reopen detected side as {0}", encodingInfo(firstEncoding).label);
   }
-  if (encodings.length === 2) {
+  if (encodings.length === 2 && firstEncoding !== undefined && secondEncoding !== undefined) {
     return t(
       "$(check) Reopen with detected encodings (Left: {0} / Right: {1})",
-      encodingInfo(encodings[0]!).label,
-      encodingInfo(encodings[1]!).label,
+      encodingInfo(firstEncoding).label,
+      encodingInfo(secondEncoding).label,
     );
   }
-  const single = encodings[0] ?? match?.rule.encoding ?? "utf8";
+  const single = firstEncoding ?? match?.rule.encoding ?? "utf8";
   const label = encodingInfo(single).label;
   if (match && !resolutions.some((res) => res.actualMismatch)) {
     return t("$(check) Reopen with expected encoding ({0})", label);
@@ -228,7 +231,6 @@ async function decodeAndRankSideCandidates(
       });
       decoded.push({ encoding: candidate, text });
     } catch {
-      // Skip unreadable candidates from previews while keeping them in original order.
     }
   }
   if (decoded.length === 0) return undefined;
@@ -591,11 +593,12 @@ export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison):
     const targets = comparison
       ? candidateTargetsFor(comparison, resolutions, candidate)
       : [document.uri];
+    const [onlyTarget] = targets;
     const targetDesc = comparison
-      ? targets.length === 1
+      ? targets.length === 1 && onlyTarget !== undefined
         ? t(
             "{0} only · keep diff view (no save)",
-            targets[0]!.toString() === comparison.original.toString()
+            onlyTarget.toString() === comparison.original.toString()
               ? sideName(comparison, "original")
               : sideName(comparison, "modified"),
           )
@@ -829,22 +832,23 @@ export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison):
   }
 
   if (selected.action === "candidate") {
-    if (selected.encoding) {
+    const selectedEncoding = selected.encoding;
+    if (selectedEncoding) {
       if (comparison) {
-        const targets = candidateTargetsFor(comparison, resolutions, selected.encoding);
+        const targets = candidateTargetsFor(comparison, resolutions, selectedEncoding);
         if (targets.length > 0) {
           await reopenComparisonManually(
             comparison,
-            targets.map((uri) => ({ uri, encoding: selected.encoding! })),
+            targets.map((uri) => ({ uri, encoding: selectedEncoding })),
             true,
             false,
           );
         }
       } else {
-        const matchesRule = Boolean(match && sameEncoding(selected.encoding, match.rule.encoding));
+        const matchesRule = Boolean(match && sameEncoding(selectedEncoding, match.rule.encoding));
         await reopenWithEncoding(
           document,
-          selected.encoding,
+          selectedEncoding,
           !matchesRule,
           matchesRule ? "rule" : undefined,
         );
@@ -882,7 +886,6 @@ export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison):
       selected.action === "registerFile" ? "autoEncoding.configureFile" : "autoEncoding.configureFolder",
       registerTarget,
     );
-    // A cancelled picker leaves any existing rule untouched; never reopen on its account.
     if (saved !== true) return;
     clearWorkspaceRuleCache();
     clearEncodingDetectionCache();

@@ -1,5 +1,3 @@
-// Serialized document encoding verification, auto-reopen orchestration, diagnostics, and status updates.
-
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
@@ -374,7 +372,6 @@ export class DocumentCoordinator {
       this.clearDocumentDiagnostic(document.uri);
       return undefined;
     }
-    // Git comparisons keep the expected encoding on both sides (display only, nothing is saved).
     if (
       document.uri.scheme === "git" ||
       isInAutoAlignedComparison(document) ||
@@ -804,12 +801,12 @@ export class DocumentCoordinator {
       }
       const action = t("Reopen as {0}", detectedLabel);
       const message = afterMatch
-        ? ruleMismatchedOnNotice
+        ? ruleMismatchedOnNotice && expectedRuleLabel !== undefined
           ? t(
               "{0} is open as {1} (rule: {2}), but its saved bytes appear to be {3}.",
               filename,
               currentLabel,
-              expectedRuleLabel!,
+              expectedRuleLabel,
               detectedLabel,
             )
           : t(
@@ -872,19 +869,18 @@ export class DocumentCoordinator {
       };
     }
 
-    // Do not show a toast for ambiguous files with multiple candidates; surface quietly in the status bar.
     if (afterInspection.status === "candidateMismatch") {
       return undefined;
     }
 
     const action = t("Inspect and Reopen");
     const message = afterMatch
-      ? ruleMismatchedOnNotice
+      ? ruleMismatchedOnNotice && expectedRuleLabel !== undefined
         ? t(
             "{0} could not be decoded without loss using either the current encoding ({1}) or the configured rule ({2}).",
             filename,
             currentLabel,
-            expectedRuleLabel!,
+            expectedRuleLabel,
           )
         : t(
             "{0} could not be decoded without loss using the configured encoding ({1}).",

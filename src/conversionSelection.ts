@@ -1,5 +1,3 @@
-// Entry point for single-file and folder encoding/EOL conversion selection and confirmation.
-
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";

@@ -1,5 +1,3 @@
-// Resource byte reading, encoding classification, document inspection, and comparison side resolution.
-
 import * as vscode from "vscode";
 import { rankDecodedCandidates } from "./candidatePreview.js";
 import {
@@ -132,7 +130,6 @@ async function evaluateLikelyCandidates(
       });
       decoded.push({ encoding: candidate, text });
     } catch {
-      // Unreadable candidates cannot win natural-text ranking.
     }
   }
   if (decoded.length < 2) return {};

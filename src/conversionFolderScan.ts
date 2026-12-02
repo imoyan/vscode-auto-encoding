@@ -1,5 +1,3 @@
-// Folder candidate scanning for batch encoding and line-ending conversion.
-
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";

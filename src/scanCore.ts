@@ -81,8 +81,7 @@ export function decodeIso2022JpStrict(bytes: Uint8Array): string | undefined {
   if (bytes.length < 4 || !hasIso2022JpEscapeSequence(bytes)) {
     return undefined;
   }
-  for (let index = 0; index < bytes.length; index += 1) {
-    const byte = bytes[index]!;
+  for (const byte of bytes) {
     if (byte === 0 || byte >= 0x80) {
       return undefined;
     }
@@ -129,9 +128,10 @@ export async function classifyEncoding(
 ): Promise<EncodingClassification> {
   const utf16Signal = detectBom(bytes) ?? detectLikelyUtf16(bytes);
   const hasEvidence = (encoding: string): boolean => !isUtf16Encoding(encoding) || encoding === utf16Signal;
-  const hasExplicitAlternatives = options.alternativeEncodings !== undefined;
-  const allowSecondaryFallbacks = !hasExplicitAlternatives || options.alternativeEncodings!.length > 0;
-  const alternativeEncodings = (options.alternativeEncodings ?? FALLBACK_CANDIDATES).filter(hasEvidence);
+  const explicitAlternatives = options.alternativeEncodings;
+  const hasExplicitAlternatives = explicitAlternatives !== undefined;
+  const allowSecondaryFallbacks = !hasExplicitAlternatives || explicitAlternatives.length > 0;
+  const alternativeEncodings = (explicitAlternatives ?? FALLBACK_CANDIDATES).filter(hasEvidence);
   const isCancellationRequested = options.isCancellationRequested ?? (() => false);
   const probe = (content: Uint8Array, encoding: string): Promise<ProbeResult> =>
     probeEncoding(content, encoding, codec, isCancellationRequested, options.allowNonCanonicalShiftJis === true);
@@ -209,8 +209,11 @@ export async function classifyEncoding(
     if (result.kind === "valid") candidates.set(encoding, result);
   }
   if (candidates.size === 1) {
-    const [encoding, result] = candidates.entries().next().value!;
-    return classifiedEncoding(encoding, expectedEncoding, result);
+    const onlyCandidate = candidates.entries().next().value;
+    if (onlyCandidate) {
+      const [encoding, result] = onlyCandidate;
+      return classifiedEncoding(encoding, expectedEncoding, result);
+    }
   }
   if (candidates.size > 1) {
     const replacementCharacterEncoding = [...candidates].find(([, result]) => result.hasReplacementCharacter)?.[0];
@@ -298,8 +301,9 @@ function classifyLineEndingUnits(units: ArrayLike<number> | string): LineEndingC
   if (cr > 0) {
     styles.push("cr");
   }
+  const [onlyStyle] = styles;
   return {
-    kind: styles.length === 0 ? "none" : styles.length === 1 ? styles[0]! : "mixed",
+    kind: styles.length === 0 ? "none" : styles.length === 1 && onlyStyle ? onlyStyle : "mixed",
     styles,
   };
 }
@@ -410,12 +414,11 @@ async function probeEncoding(
     return text.includes("\uFFFD") ? { kind: "valid", hasReplacementCharacter: true } : { kind: "valid" };
   }
   if (allowNonCanonicalShiftJis && encoding === "shiftjis") {
-    // CP932 aliases can decode without loss even though the encoder chooses different bytes.
     try {
       if (new TextDecoder("shift_jis", { fatal: true }).decode(bytes) === text) {
         return { kind: "valid" };
       }
-    } catch { /* Invalid Shift JIS bytes still fail the probe. */ }
+    } catch {}
   }
   return { kind: "invalid" };
 }
@@ -492,8 +495,8 @@ function utf16CodeUnits(
   const length = Math.floor((bytes.length - offset) / 2);
   const units = new Uint16Array(length);
   for (let index = 0; index < length; index += 1) {
-    const first = bytes[offset + index * 2]!;
-    const second = bytes[offset + index * 2 + 1]!;
+    const first = bytes[offset + index * 2] ?? 0;
+    const second = bytes[offset + index * 2 + 1] ?? 0;
     units[index] = encoding === "utf16le" ? first | (second << 8) : (first << 8) | second;
   }
   return units;
@@ -520,7 +523,8 @@ function inspectBomlessUtf16Text(text: string): {
   let whitespaceCount = 0;
   const sampleLimit = Math.min(text.length, 4096);
   for (let i = 0; i < sampleLimit; ) {
-    const cp = text.codePointAt(i)!;
+    const cp = text.codePointAt(i);
+    if (cp === undefined) break;
     const step = cp > 0xffff ? 2 : 1;
     if (cp === 0x09 || cp === 0x0a || cp === 0x0d || cp === 0x20) {
       whitespaceCount += 1;
@@ -561,10 +565,12 @@ function sliceBomlessUtf16Prefix(
   let limit = Math.min(bytes.length, BOMLESS_UTF16_PRESCREEN_BYTES);
   limit -= limit % 2;
   if (limit >= 2 && limit < bytes.length) {
+    const first = bytes[limit - 2] ?? 0;
+    const second = bytes[limit - 1] ?? 0;
     const lastUnit =
       encoding === "utf16le"
-        ? bytes[limit - 2]! | (bytes[limit - 1]! << 8)
-        : (bytes[limit - 2]! << 8) | bytes[limit - 1]!;
+        ? first | (second << 8)
+        : (first << 8) | second;
     if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
       limit -= 2;
     }
@@ -632,8 +638,8 @@ async function classifyBomlessUtf16(
     right.score.score - left.score.score ||
     right.whitespaceCount - left.whitespaceCount,
   );
-  const top = evaluated[0]!;
-  const second = evaluated[1];
+  const [top, second] = evaluated;
+  if (!top) return undefined;
   const hasWhitespaceEdge =
     top.whitespaceCount >= 1 &&
     (!second || second.whitespaceCount === 0) &&
@@ -669,8 +675,7 @@ async function classifySingleByteWestern(
   throwIfClassificationCancelled(isCancellationRequested);
   let hasWindows1252Special = false;
   let hasHighByte = false;
-  for (let index = 0; index < bytes.length; index += 1) {
-    const byte = bytes[index]!;
+  for (const byte of bytes) {
     if ((byte < 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d) || byte === 0x7f) {
       return undefined;
     }
@@ -700,8 +705,9 @@ async function classifySingleByteWestern(
       validCandidates.push({ encoding, probe: result });
     }
   }
-  if (validCandidates.length === 1) {
-    return classifiedEncoding(validCandidates[0]!.encoding, expectedEncoding, validCandidates[0]!.probe);
+  const [onlyValid] = validCandidates;
+  if (validCandidates.length === 1 && onlyValid) {
+    return classifiedEncoding(onlyValid.encoding, expectedEncoding, onlyValid.probe);
   }
   if (validCandidates.length > 1) {
     return {

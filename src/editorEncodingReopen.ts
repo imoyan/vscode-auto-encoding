@@ -1,5 +1,3 @@
-// Display-only encoding reopening and Git/Multi-Diff comparison alignment.
-
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
 import { isReopenableEncoding } from "./rules.js";
@@ -282,7 +280,6 @@ export async function reopenComparisonManually(
   manual: boolean,
   markAllSidesManual = manual,
 ): Promise<void> {
-  // A deliberate reopen pauses automatic alignment for both sides (or only targeted unresolved sides for candidate picks).
   const trackedUris = markAllSidesManual
     ? [comparison.original, comparison.modified, ...items.map((item) => item.uri)]
     : manual

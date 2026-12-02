@@ -117,13 +117,15 @@ async function configureTarget(
     ? findFileRegistration(existingRules, normalizedRelativePath)
     : findFolderRegistration(existingRules, normalizedRelativePath);
   const preferred = registered?.encoding ?? detectCurrentEncoding(uri, targetUri, fileOnly);
-  const ordered =
-    preferred && ENCODINGS.some((encoding) => encoding.id === preferred)
-      ? [
-          ENCODINGS.find((encoding) => encoding.id === preferred)!,
-          ...ENCODINGS.filter((encoding) => encoding.id !== preferred),
-        ]
-      : ENCODINGS;
+  const preferredInfo = preferred
+    ? ENCODINGS.find((encoding) => encoding.id === preferred)
+    : undefined;
+  const ordered = preferredInfo
+    ? [
+        preferredInfo,
+        ...ENCODINGS.filter((encoding) => encoding.id !== preferredInfo.id),
+      ]
+    : ENCODINGS;
 
   const items: RuleChoice[] = ordered.map((encoding) => ({
     action: "set",
@@ -187,7 +189,10 @@ async function configureTarget(
     return true;
   }
 
-  const selectedEncoding = choice.encoding!;
+  const selectedEncoding = choice.encoding;
+  if (!selectedEncoding) {
+    return false;
+  }
   await settingsQueue.run(async () => {
     const currentRules = getRules(folder, true);
     const nextRules = [...currentRules];
@@ -195,8 +200,9 @@ async function configureTarget(
       ? findFileRegistration(currentRules, normalizedRelativePath)
       : findFolderRegistration(currentRules, normalizedRelativePath);
     const existing = existingRule ? nextRules.indexOf(existingRule) : -1;
-    if (existing < 0) nextRules.unshift({ pattern, encoding: selectedEncoding });
-    else nextRules[existing] = { ...nextRules[existing]!, encoding: selectedEncoding };
+    const currentEntry = existing >= 0 ? nextRules[existing] : undefined;
+    if (!currentEntry) nextRules.unshift({ pattern, encoding: selectedEncoding });
+    else nextRules[existing] = { ...currentEntry, encoding: selectedEncoding };
     sanitizeRules(nextRules);
     await configurationFor(folder.uri).update(
       RULES_SETTING,

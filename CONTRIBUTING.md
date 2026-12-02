@@ -23,6 +23,14 @@ npm run check
 - `npm run package:vsix` — Build and package a universal `.vsix` file.
 - `npm run test:host` — Run real VS Code Extension Host tests in an isolated temporary profile.
 
+## Code Quality & Style Guidelines
+
+`npm run check` runs TypeScript (`tsc --noEmit`), ESLint (`eslint.config.mjs`), and unit tests together. Keep changes aligned with the existing module boundaries:
+
+- **Type safety**: Avoid `any`, non-null assertions (`!`), and double assertions (`as unknown as T`) in `src/`. Validate untrusted inputs with explicit runtime type guards and construct typed values directly (see `src/conversionBackup.ts`).
+- **No inline suppressions**: Do not add `eslint-disable`, `@ts-expect-error`, `@ts-ignore`, or `@ts-nocheck`. Fix the underlying type, runtime guard, or ESLint rule configuration instead.
+- **Comments**: In `src/`, reserve JSDoc (`/** ... */`) for exported public APIs and keep third-party `Source:` / `License:` / `@license` notices or `/// <reference` directives only when required. Express internal intent through clear naming, types, and unit tests under `test/`.
+
 ## Adding a New Language (i18n)
 
 Auto Encoding uses VS Code's official localization format. To add a new locale (for example, `de`, `fr`, `zh-cn`, `ko`):

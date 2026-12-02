@@ -33,7 +33,6 @@ export async function readStableLocalFile(
     return undefined;
   }
   try {
-    // Validate the opened file and its current name before reading any bytes.
     const before = await handle.stat();
     const pathBefore = await lstat(filePath);
     if (

@@ -1,5 +1,3 @@
-// Encoding rule definitions, supported charset metadata, and bounded glob matching helpers.
-
 import { escape } from "minimatch";
 import {
   compileGlob,
@@ -128,7 +126,6 @@ export function sanitizeRules(value: unknown): EncodingRule[] {
     }
     rules.push({ pattern: entry.pattern, encoding: entry.encoding });
   }
-  // Precompile both platform modes once, with a budget for the entire setting.
   let compiledCharacters = 0;
   for (const rule of rules) {
     const sensitive = compileGlob(rule.pattern, false);
@@ -209,7 +206,8 @@ export function findMatchingRule(
         : compileGlob(rule.pattern, nocase);
     return matcher.match(normalized, budget);
   });
-  return index === -1 ? undefined : { rule: rules[index]!, index };
+  const matchedRule = index === -1 ? undefined : rules[index];
+  return matchedRule ? { rule: matchedRule, index } : undefined;
 }
 
 export function encodingInfo(encoding: string): {

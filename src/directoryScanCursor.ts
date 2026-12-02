@@ -39,7 +39,6 @@ export class DirectoryScanCursor {
   public commit(count: number): void { this.buffered.splice(0, count); this.unreadable.length = 0; this.attemptedDirectories.length = 0; }
 
   private async fill(limit: number, cancelled: () => boolean): Promise<void> {
-    // Bound metadata work too, even in a tree containing only directories/exclusions.
     let entries = 0;
     while (!this.closed && !cancelled() && !this.exhausted && this.buffered.length <= limit && entries < 1000) {
       if (!this.current) {

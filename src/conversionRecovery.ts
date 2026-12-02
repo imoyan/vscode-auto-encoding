@@ -289,12 +289,16 @@ async function recoveryTargetPathIsCurrent(
     return (
       resolved !== undefined &&
       resolved.parentRealPath === target.conversionRootRealPath &&
-      resolved.fileRealPath === resolvedUri.fsPath
+      vscode.Uri.file(resolved.fileRealPath).toString() === resolvedUri.toString()
     );
   }
+  const resolvedPath = await resolveRealPathWithin(
+    target.conversionRootRealPath,
+    originalUri.fsPath,
+  );
   return (
-    (await resolveRealPathWithin(target.conversionRootRealPath, originalUri.fsPath)) ===
-    resolvedUri.fsPath
+    resolvedPath !== undefined &&
+    vscode.Uri.file(resolvedPath).toString() === resolvedUri.toString()
   );
 }
 

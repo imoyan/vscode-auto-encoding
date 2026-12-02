@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
 
@@ -44,6 +44,10 @@ class Cancellation {
   public dispose(): void { this.emitter.dispose(); }
 }
 
+function normalizeFileFsPath(value: string): string {
+  return /^[A-Z]:[\\/]/.test(value) ? `${value.slice(0, 1).toLowerCase()}${value.slice(1)}` : value;
+}
+
 class Uri {
   public readonly path: string;
   public constructor(
@@ -54,13 +58,16 @@ class Uri {
   ) {
     this.path = fsPath;
   }
-  public static file(value: string): Uri { return new Uri(value, "file"); }
+  public static file(value: string): Uri { return new Uri(normalizeFileFsPath(value), "file"); }
   public static joinPath(base: Uri, ...parts: string[]): Uri {
-    return new Uri(path.join(base.fsPath, ...parts), base.scheme, base.query, base.fragment);
+    const joined = path.join(base.fsPath, ...parts);
+    return new Uri(base.scheme === "file" ? normalizeFileFsPath(joined) : joined, base.scheme, base.query, base.fragment);
   }
   public static parse(value: string): Uri {
     const parsed = new URL(value);
-    return new Uri(parsed.pathname, parsed.protocol.replace(/:$/, ""), parsed.search.replace(/^\?/, ""), parsed.hash.replace(/^#/, ""));
+    const scheme = parsed.protocol.replace(/:$/, "");
+    const targetPath = scheme === "file" ? normalizeFileFsPath(fileURLToPath(parsed)) : parsed.pathname;
+    return new Uri(targetPath, scheme, parsed.search.replace(/^\?/, ""), parsed.hash.replace(/^#/, ""));
   }
   public with(change: { path?: string; scheme?: string; query?: string; fragment?: string }): Uri {
     return new Uri(change.path ?? this.fsPath, change.scheme ?? this.scheme, change.query ?? this.query, change.fragment ?? this.fragment);
@@ -278,7 +285,7 @@ async function harness(t: TestContext, files: Record<string, Uint8Array>) {
     workspaceFolders: [folder],
     textDocuments: documents,
     getWorkspaceFolder: (uri: Uri) =>
-      uri.scheme === "file" && (uri.fsPath === root || uri.fsPath.startsWith(root + path.sep)) &&
+      uri.scheme === "file" && (uri.fsPath === folder.uri.fsPath || uri.fsPath.startsWith(folder.uri.fsPath + path.sep)) &&
       workspace.workspaceFolders.some((entry) => entry.uri.toString() === folder.uri.toString())
         ? folder
         : undefined,

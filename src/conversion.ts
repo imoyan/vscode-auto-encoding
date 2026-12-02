@@ -612,12 +612,16 @@ async function candidatePathIsCurrent(candidate: ConversionCandidate): Promise<b
     return (
       resolved !== undefined &&
       resolved.parentRealPath === candidate.conversionRootRealPath &&
-      resolved.fileRealPath === candidate.writeUri.fsPath
+      vscode.Uri.file(resolved.fileRealPath).toString() === candidate.writeUri.toString()
     );
   }
+  const resolvedPath = await resolveRealPathWithin(
+    candidate.conversionRootRealPath,
+    candidate.uri.fsPath,
+  );
   return (
-    (await resolveRealPathWithin(candidate.conversionRootRealPath, candidate.uri.fsPath)) ===
-    candidate.writeUri.fsPath
+    resolvedPath !== undefined &&
+    vscode.Uri.file(resolvedPath).toString() === candidate.writeUri.toString()
   );
 }
 

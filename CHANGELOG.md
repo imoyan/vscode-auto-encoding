@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-02
+
+### Added
+- Added the encoding inspection action (`autoEncoding.inspectActiveFile`) to editor titles in Multi-Diff and Agents Window views, modal editor titles, and the editor context menu.
+- Added a multi-file encoding summary and file switcher to the status bar and QuickPick for Multi-Diff views.
+
+### Changed
+- Updated `SECURITY.md` to list `0.3.x` as the supported minor release.
+- Updated `autoEncoding.autoReopen` and `autoEncoding.autoReopenGitComparison` descriptions in the README and localized setting strings to document likely-candidate automatic reopening.
+
+### Fixed
+- Reopened Git comparisons and single Git views in place so background alignment does not steal focus from another diff tab.
+- Refreshed the comparison status bar and cleared stale diagnostics on both sides after aligning an inactive comparison side in place.
+- Normalized JSON query paths for `.git`-suffixed Git URIs, including Windows drive letters, so encoding rules, diagnostics, and display names resolve in Git diffs.
+- Recovered comparison pairs from visible editors in Agents Window session changes and modal Multi-Diff views.
+- Emitted `Auto Encoding` diagnostics for ambiguous and ISO-2022-JP files inside Multi-Diff views.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

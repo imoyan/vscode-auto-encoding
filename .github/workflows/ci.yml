@@ -5,11 +5,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      windows_acceptance:
-        description: Run additional Windows verification
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -94,9 +89,8 @@ jobs:
       - name: Run Extension Host E2E tests
         run: npm run test:host
 
-  windows-acceptance:
-    name: Windows Additional Verification (Optional)
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_acceptance
+  verify-windows:
+    name: Verify & Package VSIX (Windows)
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -109,10 +103,19 @@ jobs:
           cache: npm
       - name: Install dependencies from lockfile
         run: npm ci --ignore-scripts
-      - name: Run Windows file I/O and conversion tests
-        run: node --import tsx --test --test-concurrency=1 test/pinnedLocalFile.test.ts test/conversionCore.test.ts test/localPathSafety.test.ts test/rules.test.ts test/boundedGlob.test.ts test/scanCore.test.ts test/candidatePreview.test.ts
-      - name: Package VSIX
-        run: npm run package:vsix
+      - name: Verify types, lint, and unit tests
+        shell: bash
+        run: npm run check
+      - name: Package and verify universal VSIX
+        shell: bash
+        run: |
+          rm -f auto-encoding-*.vsix SHA256SUMS
+          node esbuild.mjs
+          node tools/packageVsix.mjs
+          shopt -s nullglob
+          packages=(auto-encoding-*.vsix)
+          test "${#packages[@]}" -eq 1
+          python tools/check_vsix_privacy.py "${packages[0]}"
       - name: Upload Windows VSIX artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -287,7 +287,14 @@
       "editor/title": [
         {
           "command": "autoEncoding.inspectActiveFile",
-          "when": "resourceScheme == file || resourceScheme == git",
+          "when": "resourceScheme == file || resourceScheme == git || activeEditor == multiDiffEditor || activeEditor == workbench.editor.agentSessions.sessionChanges || resourceScheme == changes-multi-diff-source || resourceScheme == multi-diff-editor || resourceScheme == scm-multi-diff-source || resourceScheme == chat-editing-multi-diff-source",
+          "group": "navigation@90"
+        }
+      ],
+      "modalEditor/editorTitle": [
+        {
+          "command": "autoEncoding.inspectActiveFile",
+          "when": "resourceScheme == file || resourceScheme == git || activeEditor == multiDiffEditor || activeEditor == workbench.editor.agentSessions.sessionChanges || resourceScheme == changes-multi-diff-source || resourceScheme == multi-diff-editor || resourceScheme == scm-multi-diff-source || resourceScheme == chat-editing-multi-diff-source",
           "group": "navigation@90"
         }
       ],
@@ -304,6 +311,11 @@
         }
       ],
       "editor/context": [
+        {
+          "command": "autoEncoding.inspectActiveFile",
+          "when": "resourceScheme == file || resourceScheme == git",
+          "group": "1_modification@49"
+        },
         {
           "command": "autoEncoding.convertFile",
           "when": "resourceScheme == file",

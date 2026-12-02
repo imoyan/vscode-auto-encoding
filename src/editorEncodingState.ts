@@ -110,12 +110,19 @@ export function isReopenableScheme(scheme: string): boolean {
   return scheme === "file" || scheme === "git";
 }
 
-function isUriLike(value: unknown): value is vscode.Uri {
+export function isUriLike(value: unknown): value is vscode.Uri {
   return Boolean(
     value &&
       typeof value === "object" &&
       typeof (value as vscode.Uri).scheme === "string" &&
       typeof (value as vscode.Uri).toString === "function",
+  );
+}
+
+export function sameComparison(left: ComparisonInput, right: ComparisonInput): boolean {
+  return (
+    left.original.toString() === right.original.toString() &&
+    left.modified.toString() === right.modified.toString()
   );
 }
 
@@ -296,11 +303,40 @@ export function disposeClosedDocumentState(uri: vscode.Uri): void {
   clearFileEncodingInspection(uri);
 }
 
+const IGNORED_EMBEDDED_SCHEMES = new Set([
+  "untitled",
+  "output",
+  "vscode-scm",
+  "chatSessionInput",
+  "debug",
+  "search-editor",
+  "vscode-userdata",
+  "vscode-terminal",
+]);
+
+function isPlainTextTab(tab: vscode.Tab | undefined): boolean {
+  const input = tab?.input;
+  if (!input) return false;
+  if (vscode.TabInputText && input instanceof vscode.TabInputText) {
+    return true;
+  }
+  return (
+    typeof input === "object" &&
+    "uri" in input &&
+    !("original" in input) &&
+    !("textDiffs" in input)
+  );
+}
+
 function isActiveTabPlainTextFor(tab: vscode.Tab | undefined, activeUri: string | undefined): boolean {
   if (!tab || !activeUri) return false;
   const input = tab.input;
   if (vscode.TabInputText && input instanceof vscode.TabInputText) {
     return input.uri.toString() === activeUri;
+  }
+  if (isPlainTextTab(tab)) {
+    const candidate = (input as { uri?: vscode.Uri }).uri;
+    return candidate?.toString() === activeUri;
   }
   return false;
 }
@@ -327,23 +363,183 @@ function multiDiffComparisonsForTab(tab: vscode.Tab | undefined): readonly Activ
   }));
 }
 
-function isActiveTabSingleDiffFor(tab: vscode.Tab | undefined, activeUri: string | undefined): boolean {
-  if (!tab || !activeUri) return false;
+function isEmbeddedContainerTab(tab: vscode.Tab | undefined): boolean {
+  if (!tab) return true;
   const input = tab.input;
-  if (vscode.TabInputTextDiff && input instanceof vscode.TabInputTextDiff) {
-    return input.original.toString() === activeUri || input.modified.toString() === activeUri;
+  if (input === undefined) return true;
+  const tabInputChat = (vscode as { TabInputChat?: new (...args: never[]) => unknown }).TabInputChat;
+  return typeof tabInputChat === "function" && input instanceof tabInputChat;
+}
+
+function collectKnownTabUris(): Set<string> {
+  const owned = new Set<string>();
+  const activeTab = vscode.window.tabGroups?.activeTabGroup?.activeTab;
+  const groups = vscode.window.tabGroups?.all ?? (activeTab ? [{ activeTab }] : []);
+  for (const group of groups) {
+    const tab = group.activeTab;
+    const input = tab?.input;
+    if (!input) continue;
+    if (vscode.TabInputText && input instanceof vscode.TabInputText) {
+      owned.add(input.uri.toString());
+    } else if (isPlainTextTab(tab)) {
+      const candidate = (input as { uri?: vscode.Uri }).uri;
+      if (candidate) owned.add(candidate.toString());
+    } else if (vscode.TabInputTextDiff && input instanceof vscode.TabInputTextDiff) {
+      owned.add(input.original.toString());
+      owned.add(input.modified.toString());
+    } else {
+      for (const diff of extractMultiDiffInputs(input) ?? []) {
+        owned.add(diff.original.toString());
+        owned.add(diff.modified.toString());
+      }
+    }
   }
-  return false;
+  return owned;
+}
+
+export function visibleEmbeddedComparisons(
+  hintUris: readonly vscode.Uri[] = [],
+): readonly ActiveComparison[] {
+  const knownTabUris = collectKnownTabUris();
+  const visibleEditors = vscode.window.visibleTextEditors ?? [];
+  const visibleFileByKey = new Map<string, vscode.Uri>();
+  for (const editor of visibleEditors) {
+    const uri = editor.document.uri;
+    if (uri.scheme === "file") {
+      visibleFileByKey.set(uri.toString(), uri);
+    }
+  }
+
+  interface Bucket {
+    fileUri?: vscode.Uri;
+    readonly gitUris: vscode.Uri[];
+    readonly virtualUris: vscode.Uri[];
+  }
+  const buckets = new Map<string, Bucket>();
+  const ensureBucket = (key: string): Bucket => {
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { gitUris: [], virtualUris: [] };
+      buckets.set(key, bucket);
+    }
+    return bucket;
+  };
+  const pushUnique = (list: vscode.Uri[], uri: vscode.Uri): void => {
+    const uriKey = uri.toString();
+    if (!list.some((entry) => entry.toString() === uriKey)) {
+      list.push(uri);
+    }
+  };
+
+  for (const editor of visibleEditors) {
+    const uri = editor.document.uri;
+    if (uri.scheme === "file" || knownTabUris.has(uri.toString())) continue;
+    if (uri.scheme === "git") {
+      const target = fileUriForResource(uri);
+      const bucket = ensureBucket(target.toString());
+      if (!bucket.fileUri) bucket.fileUri = visibleFileByKey.get(target.toString());
+      pushUnique(bucket.gitUris, uri);
+      continue;
+    }
+    if (IGNORED_EMBEDDED_SCHEMES.has(uri.scheme) || uri.path.length === 0) continue;
+    const candidatePath = uri.fsPath || uri.path;
+    if (!candidatePath || typeof vscode.Uri?.file !== "function") continue;
+    const matchedFile = visibleFileByKey.get(vscode.Uri.file(candidatePath).toString());
+    if (matchedFile) {
+      const bucket = ensureBucket(matchedFile.toString());
+      bucket.fileUri = matchedFile;
+      pushUnique(bucket.virtualUris, uri);
+    }
+  }
+
+  const comparisons: ActiveComparison[] = [];
+  const seenPairs = new Set<string>();
+  const seenUris = new Set<string>();
+  const pushPair = (original: vscode.Uri, modified: vscode.Uri): void => {
+    if (comparisons.length >= MAX_MULTI_DIFF_ENTRIES) return;
+    const pairKey = `${original.toString()}::${modified.toString()}`;
+    if (seenPairs.has(pairKey)) return;
+    seenPairs.add(pairKey);
+    seenUris.add(original.toString());
+    seenUris.add(modified.toString());
+    comparisons.push({ original, modified, multiDiff: true });
+  };
+
+  for (const bucket of buckets.values()) {
+    if (bucket.gitUris.length >= 2) {
+      const [firstGit, secondGit] = bucket.gitUris;
+      if (firstGit && secondGit) {
+        pushPair(firstGit, secondGit);
+      }
+    } else if (bucket.gitUris.length === 1 && bucket.fileUri) {
+      const [gitUri] = bucket.gitUris;
+      if (gitUri) {
+        pushPair(gitUri, bucket.fileUri);
+      }
+    } else if (bucket.virtualUris.length > 0 && bucket.fileUri) {
+      const [firstVirtual] = bucket.virtualUris;
+      if (firstVirtual) {
+        pushPair(firstVirtual, bucket.fileUri);
+      }
+    }
+  }
+
+  for (const hintUri of hintUris) {
+    if (hintUri.scheme !== "git") continue;
+    const hintKey = hintUri.toString();
+    if (seenUris.has(hintKey)) continue;
+    const target = fileUriForResource(hintUri);
+    const bucket = buckets.get(target.toString());
+    const otherGit = bucket?.gitUris.find((entry) => entry.toString() !== hintKey);
+    if (otherGit && !bucket?.fileUri) {
+      pushPair(otherGit, hintUri);
+    } else {
+      pushPair(hintUri, bucket?.fileUri ?? visibleFileByKey.get(target.toString()) ?? target);
+    }
+  }
+
+  return comparisons;
+}
+
+export function loadedMultiDiffComparisons(
+  multiDiffs: readonly ActiveComparison[],
+  active?: ComparisonInput,
+): readonly ActiveComparison[] {
+  const visibleUris = new Set(
+    (vscode.window.visibleTextEditors ?? []).map((editor) => editor.document.uri.toString()),
+  );
+  const loaded: ActiveComparison[] = [];
+  for (const entry of multiDiffs) {
+    if (!findDocument(entry.original) && !findDocument(entry.modified)) continue;
+    loaded.push(entry);
+  }
+  if (loaded.length <= MAX_MULTI_DIFF_ENTRIES) {
+    return loaded;
+  }
+  const rank = (entry: ActiveComparison): number => {
+    if (active && sameComparison(entry, active)) return 0;
+    if (visibleUris.has(entry.original.toString()) || visibleUris.has(entry.modified.toString())) {
+      return 1;
+    }
+    return 2;
+  };
+  return [...loaded].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_MULTI_DIFF_ENTRIES);
 }
 
 export function activeMultiDiffComparisons(): readonly ActiveComparison[] {
   const activeUri = vscode.window.activeTextEditor?.document.uri.toString();
   const tabs = candidateActiveTabs();
-  if (isActiveTabPlainTextFor(tabs[0], activeUri) || isActiveTabSingleDiffFor(tabs[0], activeUri)) {
-    return [];
-  }
   if (activeUri) {
+    if (isActiveTabPlainTextFor(tabs[0], activeUri)) {
+      return [];
+    }
     for (const tab of tabs) {
+      const input = tab.input;
+      if (vscode.TabInputTextDiff && input instanceof vscode.TabInputTextDiff) {
+        if (input.original.toString() === activeUri || input.modified.toString() === activeUri) {
+          return [];
+        }
+      }
       const diffs = multiDiffComparisonsForTab(tab);
       if (
         diffs.some(
@@ -353,15 +549,36 @@ export function activeMultiDiffComparisons(): readonly ActiveComparison[] {
         return diffs;
       }
     }
+    const embedded = visibleEmbeddedComparisons();
+    if (
+      embedded.some(
+        (diff) => diff.original.toString() === activeUri || diff.modified.toString() === activeUri,
+      )
+    ) {
+      return embedded;
+    }
   }
-  return multiDiffComparisonsForTab(tabs[0]);
+  const primaryTab = tabs[0];
+  const primaryInput = primaryTab?.input;
+  if (primaryTab && vscode.TabInputTextDiff && primaryInput instanceof vscode.TabInputTextDiff) {
+    return [];
+  }
+  const tabMultiDiffs = multiDiffComparisonsForTab(primaryTab);
+  if (tabMultiDiffs.length > 0) {
+    return tabMultiDiffs;
+  }
+  if (!isEmbeddedContainerTab(primaryTab)) {
+    return [];
+  }
+  return visibleEmbeddedComparisons();
 }
 
 export function activeComparison(): ActiveComparison | undefined {
-  const activeUri = vscode.window.activeTextEditor?.document.uri.toString();
+  const activeDoc = vscode.window.activeTextEditor?.document;
+  const activeUri = activeDoc?.uri.toString();
   const tabs = candidateActiveTabs();
-  if (isActiveTabPlainTextFor(tabs[0], activeUri)) return undefined;
   if (activeUri) {
+    if (isActiveTabPlainTextFor(tabs[0], activeUri)) return undefined;
     for (const tab of tabs) {
       const input = tab.input;
       if (vscode.TabInputTextDiff && input instanceof vscode.TabInputTextDiff) {
@@ -378,6 +595,14 @@ export function activeComparison(): ActiveComparison | undefined {
       );
       if (focused) return focused;
     }
+    const embedded = visibleEmbeddedComparisons();
+    const focusedEmbedded = embedded.find(
+      (diff) => diff.original.toString() === activeUri || diff.modified.toString() === activeUri,
+    );
+    if (focusedEmbedded) return focusedEmbedded;
+    if (activeDoc?.uri.scheme === "git" && isEmbeddedContainerTab(tabs[0])) {
+      return undefined;
+    }
   }
   const primaryTab = tabs[0];
   const primaryInput = primaryTab?.input;
@@ -387,7 +612,7 @@ export function activeComparison(): ActiveComparison | undefined {
       modified: primaryInput.modified,
     };
   }
-  const multiDiffs = multiDiffComparisonsForTab(primaryTab);
+  const multiDiffs = activeMultiDiffComparisons();
   if (multiDiffs.length === 0) return undefined;
   const visibleUris = new Set(
     (vscode.window.visibleTextEditors ?? []).map((editor) => editor.document.uri.toString()),
@@ -409,14 +634,32 @@ export function activeComparisonDocument(): vscode.TextDocument | undefined {
 }
 
 export function activeComparisonDocuments(): readonly vscode.TextDocument[] {
-  const comparison = activeComparison();
-  if (!comparison) return [];
-  return [findDocument(comparison.original), findDocument(comparison.modified)].filter(
-    (doc): doc is vscode.TextDocument => doc !== undefined,
-  );
+  const multiDiffs = activeMultiDiffComparisons();
+  const comparisons =
+    multiDiffs.length > 0 ? loadedMultiDiffComparisons(multiDiffs, activeComparison()) : (() => {
+      const active = activeComparison();
+      return active ? [active] : [];
+    })();
+  const seen = new Set<string>();
+  const docs: vscode.TextDocument[] = [];
+  for (const comparison of comparisons) {
+    for (const uri of [comparison.original, comparison.modified]) {
+      const doc = findDocument(uri);
+      if (!doc) continue;
+      const key = doc.uri.toString();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      docs.push(doc);
+    }
+  }
+  return docs;
 }
 
 export function isInActiveComparison(document: vscode.TextDocument): boolean {
+  const multiDiffs = activeMultiDiffComparisons();
+  if (multiDiffs.length > 0) {
+    return multiDiffs.some((comparison) => involves(comparison, document));
+  }
   const comparison = activeComparison();
   return Boolean(comparison && involves(comparison, document));
 }
@@ -424,16 +667,18 @@ export function isInActiveComparison(document: vscode.TextDocument): boolean {
 export function activeSingleGit(): vscode.Uri | undefined {
   if (activeComparison()) return undefined;
   const tab = vscode.window.tabGroups?.activeTabGroup?.activeTab;
-  if (tab) {
+  if (tab && tab.input !== undefined) {
     const input = tab.input;
     if (vscode.TabInputText && input instanceof vscode.TabInputText) {
       return input.uri.scheme === "git" ? input.uri : undefined;
     }
-    if (input && typeof input === "object" && "uri" in input) {
+    if (isPlainTextTab(tab)) {
       const candidate = (input as { uri?: vscode.Uri }).uri;
       return candidate?.scheme === "git" ? candidate : undefined;
     }
-    return undefined;
+    if (!isEmbeddedContainerTab(tab)) {
+      return undefined;
+    }
   }
   const active = vscode.window.activeTextEditor?.document;
   return active?.uri.scheme === "git" ? active.uri : undefined;

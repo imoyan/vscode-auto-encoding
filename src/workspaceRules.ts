@@ -95,10 +95,28 @@ export function relativePathFor(uri: vscode.Uri, folder: vscode.WorkspaceFolder)
   return path.relative(folder.uri.fsPath, uri.fsPath).replaceAll(path.sep, "/");
 }
 
+function gitQueryPath(query: string): string | undefined {
+  if (!query || !query.startsWith("{")) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(query);
+    if (parsed && typeof parsed === "object" && "path" in parsed) {
+      const raw = (parsed as { path?: unknown }).path;
+      if (typeof raw === "string" && raw.length > 0) {
+        return /^[A-Z]:[\\/]/.test(raw) ? `${raw.slice(0, 1).toLowerCase()}${raw.slice(1)}` : raw;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export function fileUriForResource(uri: vscode.Uri): vscode.Uri {
-  return uri.scheme !== "git"
-    ? uri
-    : vscode.Uri.file(uri.fsPath || uri.path).with({ fragment: "", query: "" });
+  if (uri.scheme !== "git") {
+    return uri;
+  }
+  const targetPath = gitQueryPath(uri.query) ?? (uri.fsPath || uri.path);
+  return vscode.Uri.file(targetPath).with({ fragment: "", query: "" });
 }
 
 export function resolveRule(uri: vscode.Uri): RuleMatch | undefined {

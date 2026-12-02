@@ -304,5 +304,18 @@
   "Estimated from candidates: {0} (no rule)": "Estimated from candidates: {0} (no rule)",
   "Encoding rule: none (estimated from candidates: {0})": "Encoding rule: none (estimated from candidates: {0})",
   "Displaying Git view using the most likely encoding estimated from candidates ({0}) (no rule).": "Displaying Git view using the most likely encoding estimated from candidates ({0}) (no rule).",
-  "Displaying using the most likely encoding estimated from candidates ({0}) (no rule).": "Displaying using the most likely encoding estimated from candidates ({0}) (no rule)."
+  "Displaying using the most likely encoding estimated from candidates ({0}) (no rule).": "Displaying using the most likely encoding estimated from candidates ({0}) (no rule).",
+  "+1 warning · {0} encodings": "+1 warning · {0} encodings",
+  "+{0} warnings · {1} encodings": "+{0} warnings · {1} encodings",
+  "+1 warning": "+1 warning",
+  "+{0} warnings": "+{0} warnings",
+  "{0} encodings": "{0} encodings",
+  "Files in this multi-file diff:": "Files in this multi-file diff:",
+  "...and {0} more": "...and {0} more",
+  "$(files) Switch File in Multi-File Diff ({0} needing attention / {1} files)": "$(files) Switch File in Multi-File Diff ({0} needing attention / {1} files)",
+  "$(files) Switch File in Multi-File Diff ({0} files · {1} encodings)": "$(files) Switch File in Multi-File Diff ({0} files · {1} encodings)",
+  "$(files) Switch File in Multi-File Diff ({0} files)": "$(files) Switch File in Multi-File Diff ({0} files)",
+  "Current": "Current",
+  "Select File in Multi-File Diff ({0} files)": "Select File in Multi-File Diff ({0} files)",
+  "Select a file to inspect or reopen its encoding without leaving the diff view.": "Select a file to inspect or reopen its encoding without leaving the diff view."
 }

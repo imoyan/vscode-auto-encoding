@@ -33,6 +33,7 @@ import {
   type SideResolution,
   activeComparison,
   activeComparisonDocument,
+  activeMultiDiffComparisons,
   clearAutoReopenFailure,
   clearCleanFileEncodingInspections,
   clearEncodingDetectionCache,
@@ -41,11 +42,15 @@ import {
   findDocument,
   isDocumentEncodingMatch,
   isReopenableScheme,
+  loadedMultiDiffComparisons,
   manualSides,
   maxResourceBytes,
+  sameComparison,
   sameEncoding,
   sideName,
+  visibleEmbeddedComparisons,
 } from "./editorEncodingState.js";
+import { comparisonDisplayName, evaluateComparisonHealth } from "./editorEncodingStatus.js";
 import {
   canAlignAsciiCounterpart,
   inspectFileDocument,
@@ -77,7 +82,8 @@ type InspectAction =
   | "registerFolder"
   | "original"
   | "modified"
-  | "openWorkingFile";
+  | "openWorkingFile"
+  | "switchComparison";
 
 interface InspectChoice extends vscode.QuickPickItem {
   readonly action: InspectAction;
@@ -363,10 +369,125 @@ async function describeDocumentLineEndings(document: vscode.TextDocument): Promi
   return `${label} (${source})`;
 }
 
-/** Opens the encoding inspection QuickPick for the active editor or Git/Multi-Diff comparison. */
-export async function inspectActiveFile(): Promise<void> {
+const MULTI_DIFF_SOURCE_SCHEMES = new Set([
+  "changes-multi-diff-source",
+  "multi-diff-editor",
+  "scm-multi-diff-source",
+  "chat-editing-multi-diff-source",
+]);
+
+function isMultiDiffSourceScheme(scheme: string): boolean {
+  return MULTI_DIFF_SOURCE_SCHEMES.has(scheme) || scheme.endsWith("-agent-session-projection");
+}
+
+function pickBestComparison(
+  comparisons: readonly ActiveComparison[],
+): ActiveComparison | undefined {
+  if (comparisons.length === 0) return undefined;
+  const activeUri = vscode.window.activeTextEditor?.document.uri.toString();
+  if (activeUri) {
+    const focused = comparisons.find(
+      (diff) => diff.original.toString() === activeUri || diff.modified.toString() === activeUri,
+    );
+    if (focused) return focused;
+  }
+  const visibleUris = new Set(
+    (vscode.window.visibleTextEditors ?? []).map((editor) => editor.document.uri.toString()),
+  );
+  const visible = comparisons.find(
+    (diff) =>
+      visibleUris.has(diff.original.toString()) || visibleUris.has(diff.modified.toString()),
+  );
+  if (visible) return visible;
+  const loaded = comparisons.find((diff) =>
+    Boolean(findDocument(diff.modified) ?? findDocument(diff.original)),
+  );
+  return loaded ?? comparisons[0];
+}
+
+function isComparisonTarget(target: vscode.Uri | ActiveComparison): target is ActiveComparison {
+  return "original" in target && "modified" in target;
+}
+
+function resolveInspectTarget(
+  target: vscode.Uri | ActiveComparison | undefined,
+  multiDiffs: readonly ActiveComparison[],
+): {
+  readonly comparison: ActiveComparison | undefined;
+  readonly document: vscode.TextDocument | undefined;
+  readonly multiDiffs: readonly ActiveComparison[];
+} {
+  if (target && isComparisonTarget(target)) {
+    const effectiveMultiDiffs =
+      target.multiDiff && !multiDiffs.some((entry) => sameComparison(entry, target))
+        ? (() => {
+            const embedded = visibleEmbeddedComparisons();
+            return embedded.some((entry) => sameComparison(entry, target)) ? embedded : multiDiffs;
+          })()
+        : multiDiffs;
+    return {
+      comparison: target,
+      document: findDocument(target.modified) ?? findDocument(target.original),
+      multiDiffs: effectiveMultiDiffs,
+    };
+  }
+  if (target) {
+    if (isMultiDiffSourceScheme(target.scheme)) {
+      const embedded = visibleEmbeddedComparisons();
+      const effectiveMultiDiffs = embedded.length > 0 ? embedded : multiDiffs;
+      const chosen = pickBestComparison(effectiveMultiDiffs);
+      if (chosen) {
+        return {
+          comparison: chosen,
+          document: findDocument(chosen.modified) ?? findDocument(chosen.original),
+          multiDiffs: effectiveMultiDiffs,
+        };
+      }
+    }
+    const targetKey = target.toString();
+    const matchedMulti = multiDiffs.find(
+      (entry) =>
+        entry.original.toString() === targetKey || entry.modified.toString() === targetKey,
+    );
+    if (matchedMulti) {
+      return {
+        comparison: matchedMulti,
+        document:
+          findDocument(target) ??
+          findDocument(matchedMulti.modified) ??
+          findDocument(matchedMulti.original),
+        multiDiffs,
+      };
+    }
+    const current = activeComparison();
+    if (
+      current &&
+      (current.original.toString() === targetKey || current.modified.toString() === targetKey)
+    ) {
+      return {
+        comparison: current,
+        document:
+          findDocument(target) ?? findDocument(current.modified) ?? findDocument(current.original),
+        multiDiffs,
+      };
+    }
+    const targetDoc = findDocument(target);
+    if (targetDoc) {
+      return { comparison: undefined, document: targetDoc, multiDiffs };
+    }
+  }
   const comparison = activeComparison();
   const document = vscode.window.activeTextEditor?.document ?? activeComparisonDocument();
+  return { comparison, document, multiDiffs };
+}
+
+/** Opens the encoding inspection QuickPick for the active editor or Git/Multi-Diff comparison. */
+export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison): Promise<void> {
+  const {
+    comparison,
+    document,
+    multiDiffs: effectiveMultiDiffs,
+  } = resolveInspectTarget(target, activeMultiDiffComparisons());
   if (!document) {
     void vscode.window.showInformationMessage(t("Open a file to inspect its encoding."));
     return;
@@ -381,7 +502,10 @@ export async function inspectActiveFile(): Promise<void> {
   const match =
     resolveRule(document.uri) ??
     (comparison ? (resolveRule(comparison.modified) ?? resolveRule(comparison.original)) : undefined);
-  const name = path.basename(document.fileName || document.uri.fsPath || document.uri.path);
+  const fileUri = fileUriForResource(document.uri);
+  const name = comparison
+    ? comparisonDisplayName(comparison)
+    : path.basename(fileUri.fsPath || fileUri.path || document.fileName);
   const iso2022JpDetected =
     !comparison &&
     fileInspection?.status === "detectedMismatch" &&
@@ -443,7 +567,6 @@ export async function inspectActiveFile(): Promise<void> {
       ? t("Git: {0}", encodingInfo(document.encoding).label)
       : t("Current: {0}", encodingInfo(document.encoding).label);
 
-  const fileUri = fileUriForResource(document.uri);
   const isLocalFile = fileUri.scheme === "file";
   const inWorkspaceFile = isLocalFile && Boolean(vscode.workspace.getWorkspaceFolder(fileUri));
   const iso2022JpConvertUri =
@@ -590,6 +713,39 @@ export async function inspectActiveFile(): Promise<void> {
         ),
       });
     }
+    const loadedMultiDiffs = comparison.multiDiff
+      ? loadedMultiDiffComparisons(effectiveMultiDiffs, comparison)
+      : [];
+    if (loadedMultiDiffs.length > 1) {
+      const evaluated = loadedMultiDiffs.map((entry) => ({
+        entry,
+        health: evaluateComparisonHealth(entry),
+      }));
+      const attentionCount = evaluated.filter((item) => item.health.warn).length;
+      const encodingLabels = [
+        ...new Set(
+          evaluated.flatMap((item) => item.health.encodings.map((id) => encodingInfo(id).label)),
+        ),
+      ];
+      choices.push({
+        action: "switchComparison",
+        label:
+          attentionCount > 0
+            ? t(
+                "$(files) Switch File in Multi-File Diff ({0} needing attention / {1} files)",
+                attentionCount,
+                loadedMultiDiffs.length,
+              )
+            : encodingLabels.length > 1
+              ? t(
+                  "$(files) Switch File in Multi-File Diff ({0} files · {1} encodings)",
+                  loadedMultiDiffs.length,
+                  encodingLabels.length,
+                )
+              : t("$(files) Switch File in Multi-File Diff ({0} files)", loadedMultiDiffs.length),
+        ...(encodingLabels.length > 0 ? { description: encodingLabels.join(" · ") } : {}),
+      });
+    }
   }
   const selected = await vscode.window.showQuickPick<InspectChoice>(choices, {
     title: `${name}: ${state} | ${details} | ${ruleText}${ruleSource}`,
@@ -597,6 +753,48 @@ export async function inspectActiveFile(): Promise<void> {
       !comparison && document.uri.scheme === "file" && isLocalFile ? FILE_INSPECT_NOTE : REOPEN_NOTE,
   });
   if (!selected) return;
+
+  if (selected.action === "switchComparison" && comparison) {
+    const switchItems = loadedMultiDiffComparisons(effectiveMultiDiffs, comparison)
+      .map((entry) => {
+        const health = evaluateComparisonHealth(entry);
+        const isCurrent = sameComparison(entry, comparison);
+        const fileTarget =
+          entry.modified.scheme === "file" || entry.modified.scheme === "git"
+            ? fileUriForResource(entry.modified)
+            : fileUriForResource(entry.original);
+        const folder = vscode.workspace.getWorkspaceFolder?.(fileTarget);
+        const relative =
+          folder && fileTarget.fsPath
+            ? path.relative(folder.uri.fsPath, fileTarget.fsPath).replaceAll(path.sep, "/")
+            : undefined;
+        const detailParts = [
+          relative && !relative.startsWith("../") ? relative : undefined,
+          isCurrent ? t("Current") : undefined,
+        ].filter((part): part is string => Boolean(part));
+        return {
+          comparison: entry,
+          warn: health.warn,
+          isCurrent,
+          label: `${health.warn ? "$(warning)" : "$(symbol-text)"} ${comparisonDisplayName(entry)}`,
+          description: `${comparisonLabel(entry)}${health.suffix}`,
+          ...(detailParts.length > 0 ? { detail: detailParts.join(" · ") } : {}),
+        };
+      })
+      .sort((a, b) => {
+        if (a.warn !== b.warn) return a.warn ? -1 : 1;
+        if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+        return 0;
+      });
+    const pickedComparison = await vscode.window.showQuickPick(switchItems, {
+      title: t("Select File in Multi-File Diff ({0} files)", switchItems.length),
+      placeHolder: t("Select a file to inspect or reopen its encoding without leaving the diff view."),
+    });
+    if (pickedComparison) {
+      await inspectActiveFile(pickedComparison.comparison);
+    }
+    return;
+  }
 
   if (selected.action === "openWorkingFile") {
     const workingFileUri =
@@ -697,7 +895,11 @@ export async function inspectActiveFile(): Promise<void> {
         : undefined);
     if (created) {
       manualSides.delete(document.uri.toString());
-      await reopenWithExpectedEncoding(document, created);
+      if (comparison) {
+        await reopenComparisonToExpectation(comparison, created.rule.encoding);
+      } else {
+        await reopenWithExpectedEncoding(document, created);
+      }
     }
     return;
   }
@@ -712,19 +914,24 @@ export async function inspectActiveFile(): Promise<void> {
     })),
     {
       title:
-        selected.action === "choose"
-          ? t("Select Encoding to Reopen (no save)")
-          : t("Select Encoding to Reopen {0} (no save)", sideName(comparison!, selected.action)),
+        (selected.action === "original" || selected.action === "modified") && comparison
+          ? t("Select Encoding to Reopen {0} (no save)", sideName(comparison, selected.action))
+          : t("Select Encoding to Reopen (no save)"),
       placeHolder: REOPEN_NOTE,
     },
   );
   if (!picked) return;
-  if (selected.action === "original" || selected.action === "modified") {
+  if ((selected.action === "original" || selected.action === "modified") && comparison) {
     await reopenComparisonManually(
-      comparison!,
-      [{ uri: comparison![selected.action], encoding: picked.encoding }],
+      comparison,
+      [{ uri: comparison[selected.action], encoding: picked.encoding }],
       true,
     );
+  } else if (comparison) {
+    const targets = [comparison.original, comparison.modified]
+      .filter((uri) => isReopenableScheme(uri.scheme))
+      .map((uri) => ({ uri, encoding: picked.encoding }));
+    await reopenComparisonManually(comparison, targets, true);
   } else {
     await reopenWithEncoding(document, picked.encoding, true);
   }

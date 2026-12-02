@@ -304,5 +304,18 @@
   "Estimated from candidates: {0} (no rule)": "候補から推定: {0}（ルール未設定）",
   "Encoding rule: none (estimated from candidates: {0})": "文字コード設定: 未設定（候補から推定: {0}）",
   "Displaying Git view using the most likely encoding estimated from candidates ({0}) (no rule).": "複数の文字コード候補（{0}）から最も自然な文字コードでGit版を表示しています（ルール未設定）。",
-  "Displaying using the most likely encoding estimated from candidates ({0}) (no rule).": "複数の文字コード候補（{0}）から最も自然な文字コードで表示しています（ルール未設定）。"
+  "Displaying using the most likely encoding estimated from candidates ({0}) (no rule).": "複数の文字コード候補（{0}）から最も自然な文字コードで表示しています（ルール未設定）。",
+  "+1 warning · {0} encodings": "他1件要確認 · {0}種類",
+  "+{0} warnings · {1} encodings": "他{0}件要確認 · {1}種類",
+  "+1 warning": "他1件要確認",
+  "+{0} warnings": "他{0}件要確認",
+  "{0} encodings": "{0}種類",
+  "Files in this multi-file diff:": "この複数ファイル差分のファイル一覧:",
+  "...and {0} more": "…ほか {0} 件",
+  "$(files) Switch File in Multi-File Diff ({0} needing attention / {1} files)": "$(files) 複数ファイル差分の別ファイルを確認（要確認 {0} / 全 {1} 件）",
+  "$(files) Switch File in Multi-File Diff ({0} files · {1} encodings)": "$(files) 複数ファイル差分の別ファイルを確認（全 {0} 件 · {1}種類）",
+  "$(files) Switch File in Multi-File Diff ({0} files)": "$(files) 複数ファイル差分の別ファイルを確認（全 {0} 件）",
+  "Current": "現在表示中",
+  "Select File in Multi-File Diff ({0} files)": "複数ファイル差分の対象ファイルを選択（全 {0} 件）",
+  "Select a file to inspect or reopen its encoding without leaving the diff view.": "差分画面を維持したまま文字コードを確認・開き直しするファイルを選んでください。"
 }

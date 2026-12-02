@@ -467,6 +467,114 @@ export async function run(): Promise<void> {
   await trackedConfig.update("rules", previousRules, vscode.ConfigurationTarget.WorkspaceFolder);
   assert.deepEqual(errors, []);
 
+  console.log("Host phase: multi-diff-mixed-encodings");
+  const mdUtf8 = vscode.Uri.joinPath(tracked.uri, "md-utf8.dat");
+  const mdSjis = vscode.Uri.joinPath(tracked.uri, "md-sjis.dat");
+  const mdEucjp = vscode.Uri.joinPath(tracked.uri, "md-eucjp.dat");
+  const mdTied = vscode.Uri.joinPath(tracked.uri, "md-tied.dat");
+  const eucWork = Uint8Array.from([
+    0xc6, 0xfc, 0xcb, 0xdc, 0xb8, 0xec, 0xa5, 0xc6, 0xa5, 0xb9, 0xa5, 0xc8, 0x0a,
+  ]);
+  const tiedWork = Uint8Array.from([0xe0, 0xe8, 0xe0, 0xe8, 0x0a, 0x21, 0x0a]);
+  await writeObserved(mdUtf8, Buffer.from("日本語テスト\n", "utf8"));
+  await writeObserved(mdSjis, sjisWork);
+  await writeObserved(mdEucjp, eucWork);
+  await writeObserved(mdTied, tiedWork);
+  const mdUtf8Head = gitApi.toGitUri(mdUtf8, "HEAD");
+  const mdSjisHead = gitApi.toGitUri(mdSjis, "HEAD");
+  const mdEucjpHead = gitApi.toGitUri(mdEucjp, "HEAD");
+  const mdTiedHead = gitApi.toGitUri(mdTied, "HEAD");
+  const noticesBeforeMultiDiff = notices.length;
+
+  await vscode.commands.executeCommand("_workbench.openMultiDiffEditor", {
+    title: "Mixed Encoding Multi-Diff",
+    resources: [
+      { originalUri: mdUtf8Head, modifiedUri: mdUtf8 },
+      { originalUri: mdSjisHead, modifiedUri: mdSjis },
+      { originalUri: mdEucjpHead, modifiedUri: mdEucjp },
+      { originalUri: mdTiedHead, modifiedUri: mdTied },
+      { originalUri: prevCommitUri, modifiedUri: currCommitUri },
+    ],
+  });
+  await waitFor(
+    () =>
+      visibleDocumentOf(mdUtf8)?.encoding === "utf8" &&
+      visibleDocumentOf(mdSjisHead)?.encoding === "shiftjis" &&
+      visibleDocumentOf(mdSjis)?.encoding === "shiftjis" &&
+      visibleDocumentOf(mdEucjpHead)?.encoding === "eucjp" &&
+      visibleDocumentOf(mdEucjp)?.encoding === "eucjp" &&
+      visibleDocumentOf(prevCommitUri)?.encoding === "shiftjis" &&
+      visibleDocumentOf(currCommitUri)?.encoding === "shiftjis",
+    () =>
+      JSON.stringify({
+        utf8: visibleDocumentOf(mdUtf8)?.encoding,
+        sjisLeft: visibleDocumentOf(mdSjisHead)?.encoding,
+        sjisRight: visibleDocumentOf(mdSjis)?.encoding,
+        eucLeft: visibleDocumentOf(mdEucjpHead)?.encoding,
+        eucRight: visibleDocumentOf(mdEucjp)?.encoding,
+        tiedLeft: visibleDocumentOf(mdTiedHead)?.encoding,
+        tiedRight: visibleDocumentOf(mdTied)?.encoding,
+      }),
+  );
+  assert.ok(visibleDocumentOf(mdSjis)?.getText().includes("日本語テスト"));
+  assert.ok(visibleDocumentOf(mdEucjp)?.getText().includes("日本語テスト"));
+  await waitFor(
+    () =>
+      vscode.languages
+        .getDiagnostics(mdTied)
+        .some((diag) => diag.source === "Auto Encoding" && /Candidates:/.test(diag.message)),
+    () => JSON.stringify(vscode.languages.getDiagnostics(mdTied).map((d) => d.message)),
+  );
+  await waitFor(
+    () =>
+      statusItems.some(
+        (item) =>
+          item.text.includes("$(warning)") &&
+          /\bmd-(?:utf8|sjis|eucjp)\.dat\b/.test(item.text) &&
+          item.text.includes("+1 warning") &&
+          item.text.includes("3 encodings"),
+      ),
+    () => JSON.stringify(statusItems.map((item) => item.text)),
+  );
+  assert.equal(notices.length, noticesBeforeMultiDiff);
+
+  const activeMultiDiffTitle =
+    statusItems
+      .map((item) => /\b(md-(?:utf8|sjis|eucjp)\.dat)\b/.exec(item.text)?.[1])
+      .find((name): name is string => Boolean(name)) ?? "md-eucjp.dat";
+  picks.push(
+    {
+      title: activeMultiDiffTitle,
+      label: "$(files) Switch File in Multi-File Diff (1 needing attention / 5 files)",
+    },
+    {
+      title: "Select File in Multi-File Diff (5 files)",
+      label: "$(warning) md-tied.dat",
+    },
+    {
+      title: "md-tied.dat",
+      label: "$(sparkle) Candidate: Reopen as Shift JIS / CP932",
+    },
+  );
+  await command("inspectActiveFile");
+  assert.equal(picks.length, 0);
+  await waitFor(
+    () =>
+      visibleDocumentOf(mdTiedHead)?.encoding === "shiftjis" &&
+      visibleDocumentOf(mdTied)?.encoding === "shiftjis",
+    () =>
+      JSON.stringify({
+        tiedLeft: visibleDocumentOf(mdTiedHead)?.encoding,
+        tiedRight: visibleDocumentOf(mdTied)?.encoding,
+      }),
+  );
+  const multiDiffTabInput = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+  assert.ok(
+    multiDiffTabInput && typeof multiDiffTabInput === "object" && "textDiffs" in multiDiffTabInput,
+    "Reopening a multi-diff file must keep the Multi-Diff tab active",
+  );
+  assert.deepEqual(errors, []);
+
   console.log("Host phase: git-scm-shiftjis-dirty");
   const scmApi = git.exports.getAPI(1) as {
     getRepository(uri: vscode.Uri): {

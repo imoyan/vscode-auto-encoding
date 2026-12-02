@@ -285,7 +285,7 @@ async function harness(t: TestContext, files: Record<string, Uint8Array>) {
     workspaceFolders: [folder],
     textDocuments: documents,
     getWorkspaceFolder: (uri: Uri) =>
-      uri.scheme === "file" && (uri.fsPath === root || uri.fsPath.startsWith(root + path.sep)) &&
+      uri.scheme === "file" && (uri.fsPath === folder.uri.fsPath || uri.fsPath.startsWith(folder.uri.fsPath + path.sep)) &&
       workspace.workspaceFolders.some((entry) => entry.uri.toString() === folder.uri.toString())
         ? folder
         : undefined,

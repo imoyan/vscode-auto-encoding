@@ -119,7 +119,7 @@ async function harness(t: TestContext, options: { rule?: string; autoReopenGitCo
     DiagnosticSeverity: { Warning: 1 }, Diagnostic: class {},
     workspace: {
       textDocuments: documents,
-      getWorkspaceFolder: (uri: Uri) => uri.path.startsWith(root) ? folder : undefined,
+      getWorkspaceFolder: (uri: Uri) => normalizeFileFsPath(uri.path).startsWith(folder.uri.path) ? folder : undefined,
       getConfiguration: (section: string) => ({
         get: (key: string, fallback?: unknown) => section === "files" ? fallback : config[key] ?? fallback,
       }),

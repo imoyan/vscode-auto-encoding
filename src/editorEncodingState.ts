@@ -18,14 +18,7 @@ export interface ComparisonInput {
 }
 
 export interface ActiveComparison extends ComparisonInput {
-  label?: string;
-  preview: boolean;
   multiDiff?: boolean;
-}
-
-export interface ActiveSingleGit {
-  uri: vscode.Uri;
-  preview: boolean;
 }
 
 export type EncodingBasis = "rule" | "ruleFallback" | "openFile" | "detected" | "guessed";
@@ -330,8 +323,6 @@ function multiDiffComparisonsForTab(tab: vscode.Tab | undefined): readonly Activ
   return diffs.map((diff) => ({
     original: diff.original,
     modified: diff.modified,
-    label: tab?.label,
-    preview: tab?.isPreview === true,
     multiDiff: true,
   }));
 }
@@ -378,8 +369,6 @@ export function activeComparison(): ActiveComparison | undefined {
           return {
             original: input.original,
             modified: input.modified,
-            label: tab.label,
-            preview: tab.isPreview === true,
           };
         }
       }
@@ -396,8 +385,6 @@ export function activeComparison(): ActiveComparison | undefined {
     return {
       original: primaryInput.original,
       modified: primaryInput.modified,
-      label: primaryTab.label,
-      preview: primaryTab.isPreview === true,
     };
   }
   const multiDiffs = multiDiffComparisonsForTab(primaryTab);
@@ -421,24 +408,35 @@ export function activeComparisonDocument(): vscode.TextDocument | undefined {
   return findDocument(comparison.modified) ?? findDocument(comparison.original);
 }
 
-export function activeSingleGit(): ActiveSingleGit | undefined {
+export function activeComparisonDocuments(): readonly vscode.TextDocument[] {
+  const comparison = activeComparison();
+  if (!comparison) return [];
+  return [findDocument(comparison.original), findDocument(comparison.modified)].filter(
+    (doc): doc is vscode.TextDocument => doc !== undefined,
+  );
+}
+
+export function isInActiveComparison(document: vscode.TextDocument): boolean {
+  const comparison = activeComparison();
+  return Boolean(comparison && involves(comparison, document));
+}
+
+export function activeSingleGit(): vscode.Uri | undefined {
   if (activeComparison()) return undefined;
   const tab = vscode.window.tabGroups?.activeTabGroup?.activeTab;
   if (tab) {
     const input = tab.input;
     if (vscode.TabInputText && input instanceof vscode.TabInputText) {
-      return input.uri.scheme === "git" ? { uri: input.uri, preview: tab.isPreview === true } : undefined;
+      return input.uri.scheme === "git" ? input.uri : undefined;
     }
     if (input && typeof input === "object" && "uri" in input) {
       const candidate = (input as { uri?: vscode.Uri }).uri;
-      return candidate?.scheme === "git"
-        ? { uri: candidate, preview: tab.isPreview === true }
-        : undefined;
+      return candidate?.scheme === "git" ? candidate : undefined;
     }
     return undefined;
   }
   const active = vscode.window.activeTextEditor?.document;
-  return active?.uri.scheme === "git" ? { uri: active.uri, preview: false } : undefined;
+  return active?.uri.scheme === "git" ? active.uri : undefined;
 }
 
 export function findDocument(uri: vscode.Uri): vscode.TextDocument | undefined {

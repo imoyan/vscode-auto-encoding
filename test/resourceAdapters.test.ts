@@ -605,10 +605,8 @@ test("reopening a comparison side preserves both URIs and labels their encodings
   });
   await editor.reopenWithExpectedEncoding(documents[1], { rule: { encoding: "utf8bom" } });
   assert.equal(documents[0]?.encoding, "utf8bom");
-  assert.equal(calls[0]?.[0], "vscode.diff");
-  assert.equal(calls[0]?.[1], original);
-  assert.equal(calls[0]?.[2], modified);
-  assert.match(String(calls[0]?.[3]), /Left \(Git\): utf8bom \/ Right \(Working\): utf8bom/);
+  assert.equal(documents[1]?.encoding, "utf8bom");
+  assert.deepEqual(calls, []);
   const status = { text: "", show() {}, hide() {} };
   editor.updateStatus(status, documents[1]);
   assert.match(status.text, /Left \(Git\): utf8bom \/ Right \(Working\): utf8bom/);

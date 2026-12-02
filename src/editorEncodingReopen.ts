@@ -1,6 +1,5 @@
 // Display-only encoding reopening and Git/Multi-Diff comparison alignment.
 
-import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
 import { isReopenableEncoding } from "./rules.js";
@@ -10,7 +9,6 @@ import {
   MAX_MULTI_DIFF_ENTRIES,
   UNCONFIRMED_RULE_MESSAGE,
   type ActiveComparison,
-  type ActiveSingleGit,
   type EncodingBasis,
   type SideResolution,
   activeComparison,
@@ -20,7 +18,6 @@ import {
   beginOpeningDocument,
   clearAutoReopenFailure,
   clearFileEncodingInspection,
-  comparisonLabel,
   endOpeningDocument,
   findDocument,
   guessedUris,
@@ -99,7 +96,6 @@ function visibleEmbeddedGitComparisons(
     comparisons.push({
       original: gitUri,
       modified: fileUri,
-      preview: false,
       multiDiff: true,
     });
   };
@@ -188,7 +184,7 @@ export async function alignActiveComparison(hintUri?: vscode.Uri): Promise<boole
               : [];
           });
           if (items.length > 0) {
-            const result = await reopenComparisonSides(comparison, items);
+            const result = await reopenDocumentsInPlace(items);
             if (result.changed) {
               changed = true;
             }
@@ -213,20 +209,22 @@ export async function alignActiveComparison(hintUri?: vscode.Uri): Promise<boole
             : [];
         });
         if (items.length > 0) {
-          changed = (await reopenComparisonSides(comparison, items)).changed || changed;
+          changed = (await reopenDocumentsInPlace(items)).changed || changed;
         }
         continue;
       }
-      const single = activeSingleGit();
-      if (single) {
-        if (!autoAlignSingleEnabled(single.uri)) break;
-        const res = await resolveSingleSide(single.uri);
+      const singleUri = activeSingleGit();
+      if (singleUri) {
+        if (!autoAlignSingleEnabled(singleUri)) break;
+        const res = await resolveSingleSide(singleUri);
         if (
-          !manualSides.has(single.uri.toString()) &&
+          !manualSides.has(singleUri.toString()) &&
           res.encoding &&
-          !sameEncoding(findDocument(single.uri)?.encoding, res.encoding)
+          !sameEncoding(findDocument(singleUri)?.encoding, res.encoding)
         ) {
-          changed = (await reopenSingleGit(single, res.encoding, res.basis)) || changed;
+          changed =
+            (await reopenDocumentsInPlace([{ uri: singleUri, encoding: res.encoding, basis: res.basis }]))
+              .changed || changed;
         }
         continue;
       }
@@ -250,7 +248,7 @@ export async function alignActiveComparison(hintUri?: vscode.Uri): Promise<boole
             : [];
         });
         if (items.length > 0) {
-          changed = (await reopenComparisonSides(embeddedComparison, items)).changed || changed;
+          changed = (await reopenDocumentsInPlace(items)).changed || changed;
         }
       }
     } while (alignAgain);
@@ -329,7 +327,7 @@ export async function reopenComparisonManually(
     }
   }
   try {
-    const result = await reopenComparisonSides(comparison, items);
+    const result = await reopenDocumentsInPlace(items);
     if (result.blocked) void vscode.window.showErrorMessage(DIRTY_MESSAGE);
   } catch {
     void vscode.window.showErrorMessage(
@@ -338,9 +336,7 @@ export async function reopenComparisonManually(
   }
 }
 
-/** Reopens only the display encoding of comparison sides; unsaved sides are never touched and nothing is written. */
-export async function reopenComparisonSides(
-  comparison: ActiveComparison,
+async function reopenDocumentsInPlace(
   items: readonly { uri: vscode.Uri; encoding: string; basis?: EncodingBasis }[],
 ): Promise<{ changed: boolean; blocked: boolean }> {
   let changed = false;
@@ -380,60 +376,7 @@ export async function reopenComparisonSides(
       endOpeningDocument(key);
     }
   }
-  const current = activeComparison();
-  if (
-    changed &&
-    !comparison.multiDiff &&
-    current &&
-    !current.multiDiff &&
-    current.original.toString() === comparison.original.toString() &&
-    current.modified.toString() === comparison.modified.toString()
-  ) {
-    await vscode.commands.executeCommand(
-      "vscode.diff",
-      comparison.original,
-      comparison.modified,
-      current.label ??
-        comparison.label ??
-        `${path.basename(comparison.modified.fsPath)} — ${comparisonLabel(comparison)}`,
-      { preview: current.preview },
-    );
-  }
   return { changed, blocked };
-}
-
-export async function reopenSingleGit(
-  single: ActiveSingleGit,
-  encoding: string,
-  basis?: EncodingBasis,
-): Promise<boolean> {
-  if (!isReopenableEncoding(encoding)) return false;
-  const document = findDocument(single.uri);
-  if (document?.isDirty) return false;
-  const key = single.uri.toString();
-  if (!beginOpeningDocument(key)) return false;
-  try {
-    const previous = document?.encoding;
-    const reopened = await vscode.workspace.openTextDocument(single.uri, { encoding });
-    if (sameEncoding(previous, reopened.encoding)) return false;
-    if (basis === "detected" && sameEncoding(reopened.encoding, encoding)) {
-      setBounded(autoDetectedUris, key, reopened.encoding);
-      guessedUris.delete(key);
-    } else if (basis === "guessed" && sameEncoding(reopened.encoding, encoding)) {
-      setBounded(guessedUris, key, reopened.encoding);
-      autoDetectedUris.delete(key);
-    } else {
-      autoDetectedUris.delete(key);
-      guessedUris.delete(key);
-    }
-    const current = activeSingleGit();
-    if (current && current.uri.toString() === key && typeof vscode.window.showTextDocument === "function") {
-      await vscode.window.showTextDocument(reopened, { preview: current.preview, preserveFocus: true });
-    }
-    return true;
-  } finally {
-    endOpeningDocument(key);
-  }
 }
 
 export async function autoReopenWithDetectedEncoding(

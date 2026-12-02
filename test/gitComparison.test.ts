@@ -103,7 +103,11 @@ async function harness(t: TestContext, options: { rule?: string; autoReopenGitCo
   const shown: { items: Record<string, unknown>[]; title?: string }[] = [];
   const errors: string[] = [];
   let tab: { input: unknown; label: string; isPreview: boolean } | undefined;
-  const hooks: { onOpen?: () => void; command?: (args: unknown[]) => unknown } = {};
+  const hooks: {
+    onOpen?: () => void;
+    onShowDoc?: (doc: Doc) => void;
+    command?: (args: unknown[]) => unknown;
+  } = {};
   const vsc = {
     Uri, TabInputText, TabInputTextDiff, FileType: { File: 1 }, ThemeColor: class { constructor(public id: string) {} },
     EventEmitter: class { public event = () => undefined; public fire(): void {} },
@@ -141,6 +145,7 @@ async function harness(t: TestContext, options: { rule?: string; autoReopenGitCo
       get tabGroups() { return { activeTabGroup: { activeTab: tab } }; },
       showTextDocument: async (document: Doc, showOptions?: unknown) => {
         shownDocs.push({ doc: document, options: showOptions });
+        hooks.onShowDoc?.(document);
         vsc.window.activeTextEditor = { document };
         return vsc.window.activeTextEditor;
       },
@@ -190,17 +195,16 @@ async function harness(t: TestContext, options: { rule?: string; autoReopenGitCo
   };
 }
 
-test("a configured rule reopens both Git comparison sides and keeps the preview tab", async (t) => {
+test("a configured rule reopens both Git comparison sides in place without re-invoking vscode.diff", async (t) => {
   const h = await harness(t, { rule: "shiftjis", preview: true });
   h.doc(h.headUri); h.doc(h.fileUri);
   h.show(h.headUri, h.fileUri);
   assert.equal(await h.align(), true);
   assert.deepEqual(h.encodings(), { "gitref=HEAD": "shiftjis", file: "shiftjis" });
-  assert.equal(h.commands.length, 1);
-  assert.deepEqual(h.commands[0]!.slice(0, 4), ["vscode.diff", h.headUri, h.fileUri, "a.dat (Working Tree)"]);
-  assert.equal(JSON.stringify(h.commands[0]![4]), JSON.stringify({ preview: true }));
+  assert.deepEqual(h.commands, []);
+  assert.deepEqual(h.shownDocs, []);
   assert.equal(await h.align(), false);
-  assert.equal(h.commands.length, 1);
+  assert.deepEqual(h.commands, []);
 });
 
 test("an unsaved working file is never reopened while its Git side still follows the rule", async (t) => {
@@ -543,8 +547,8 @@ test("single-side Git views (such as deleted files) auto-detect encoding and all
 
   assert.equal(await h.align(), true);
   assert.equal(gitDoc.encoding, "shiftjis");
-  assert.equal(h.shownDocs.length, 1);
-  assert.equal(JSON.stringify(h.shownDocs[0]!.options), JSON.stringify({ preview: true, preserveFocus: true }));
+  assert.deepEqual(h.shownDocs, []);
+  assert.deepEqual(h.commands, []);
   h.updateStatus(gitDoc);
   assert.equal(h.status.text, "$(symbol-text) Git: Shift JIS / CP932");
 
@@ -705,4 +709,115 @@ test("unruled Git comparison aligns BOM-less ASCII Git side with utf8bom working
   assert.equal(await h.align(), true);
   assert.equal(headDoc.encoding, "utf8bom");
   assert.equal(workingDoc.encoding, "utf8bom");
+});
+
+test("aligning a Git comparison does not steal focus back from a newly opened comparison", async (t) => {
+  const h = await harness(t, { rule: "shiftjis" });
+  const secondPath = path.join(h.root, "b.dat");
+  await writeFile(secondPath, SJIS_JA);
+  const secondFile = Uri.file(secondPath);
+  const secondHead = new Uri("git", secondPath, "ref=HEAD");
+  h.gitBlobs.set(secondHead.toString(), SJIS_JA);
+
+  const firstHeadDoc = h.doc(h.headUri, "utf8");
+  const firstFileDoc = h.doc(h.fileUri, "utf8");
+  const secondHeadDoc = h.doc(secondHead, "utf8");
+  const secondFileDoc = h.doc(secondFile, "shiftjis");
+
+  let switchedToSecond = false;
+  h.hooks.command = (args) => {
+    if (args[0] === "vscode.diff" && args[1] instanceof Uri && args[2] instanceof Uri) {
+      switchedToSecond = true;
+      h.show(secondHead, secondFile);
+      void h.align();
+      h.show(args[1], args[2]);
+    }
+    return undefined;
+  };
+
+  h.show(h.headUri, h.fileUri);
+  await h.align();
+  if (!switchedToSecond) {
+    h.show(secondHead, secondFile);
+    await h.align();
+  }
+
+  assert.equal(firstHeadDoc.encoding, "shiftjis");
+  assert.equal(firstFileDoc.encoding, "shiftjis");
+  assert.equal(secondHeadDoc.encoding, "shiftjis");
+  assert.equal(secondFileDoc.encoding, "shiftjis");
+  const activeInput = h.vsc.window.tabGroups.activeTabGroup.activeTab?.input;
+  assert.ok(activeInput instanceof TabInputTextDiff);
+  assert.equal(activeInput.original.toString(), secondHead.toString());
+  assert.equal(activeInput.modified.toString(), secondFile.toString());
+  assert.deepEqual(h.commands, []);
+
+  const h2 = await harness(t, { rule: "shiftjis" });
+  const thirdPath = path.join(h2.root, "c.dat");
+  await writeFile(thirdPath, SJIS_JA);
+  const thirdFile = Uri.file(thirdPath);
+  const thirdHead = new Uri("git", thirdPath, "ref=HEAD");
+  const fourthPath = path.join(h2.root, "d.dat");
+  await writeFile(fourthPath, SJIS_JA);
+  const fourthFile = Uri.file(fourthPath);
+  const fourthHead = new Uri("git", fourthPath, "ref=HEAD");
+  h2.gitBlobs.set(thirdHead.toString(), SJIS_JA);
+  h2.gitBlobs.set(fourthHead.toString(), SJIS_JA);
+  const thirdHeadDoc = h2.doc(thirdHead, "utf8");
+  const thirdFileDoc = h2.doc(thirdFile, "utf8");
+  const fourthHeadDoc = h2.doc(fourthHead, "utf8");
+  const fourthFileDoc = h2.doc(fourthFile, "shiftjis");
+
+  let openCount = 0;
+  h2.hooks.onOpen = () => {
+    openCount += 1;
+    if (openCount === 1) {
+      h2.show(fourthHead, fourthFile);
+      void h2.align();
+    }
+  };
+  h2.show(thirdHead, thirdFile);
+  await h2.align();
+
+  assert.equal(thirdHeadDoc.encoding, "shiftjis");
+  assert.equal(thirdFileDoc.encoding, "shiftjis");
+  assert.equal(fourthHeadDoc.encoding, "shiftjis");
+  assert.equal(fourthFileDoc.encoding, "shiftjis");
+  const finalInput = h2.vsc.window.tabGroups.activeTabGroup.activeTab?.input;
+  assert.ok(finalInput instanceof TabInputTextDiff);
+  assert.equal(finalInput.original.toString(), fourthHead.toString());
+  assert.equal(finalInput.modified.toString(), fourthFile.toString());
+  assert.deepEqual(h2.commands, []);
+});
+
+test("aligning a single-side Git view does not steal focus back from a newly opened Git view", async (t) => {
+  const h = await harness(t, { preview: true });
+  const firstGit = new Uri("git", path.join(h.root, "deleted-a.dat"), "ref=HEAD");
+  const secondGit = new Uri("git", path.join(h.root, "deleted-b.dat"), "ref=HEAD");
+  h.gitBlobs.set(firstGit.toString(), SJIS_JA);
+  h.gitBlobs.set(secondGit.toString(), SJIS_JA);
+  const firstDoc = h.doc(firstGit, "utf8");
+  const secondDoc = h.doc(secondGit, "utf8");
+
+  let switchedToSecond = false;
+  h.hooks.onShowDoc = (document) => {
+    switchedToSecond = true;
+    h.showSingle(secondGit);
+    void h.align();
+    h.showSingle(document.uri);
+  };
+
+  h.showSingle(firstGit);
+  await h.align();
+  if (!switchedToSecond) {
+    h.showSingle(secondGit);
+    await h.align();
+  }
+
+  assert.equal(firstDoc.encoding, "shiftjis");
+  assert.equal(secondDoc.encoding, "shiftjis");
+  const activeInput = h.vsc.window.tabGroups.activeTabGroup.activeTab?.input;
+  assert.ok(activeInput instanceof TabInputText);
+  assert.equal(activeInput.uri.toString(), secondGit.toString());
+  assert.deepEqual(h.shownDocs, []);
 });

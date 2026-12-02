@@ -1,13 +1,17 @@
 // Editor diagnostics and status bar presentation for file, Git, and comparison views.
 
+import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
 import { ISO2022JP_ENCODING, encodingInfo, isReopenableEncoding } from "./rules.js";
 import { type RuleMatch, resolveRule, fileUriForResource } from "./workspaceRules.js";
 import {
   UNCONFIRMED_RULE_MESSAGE,
+  type ActiveComparison,
+  type ComparisonInput,
   type SideResolution,
   activeComparison,
+  activeMultiDiffComparisons,
   autoDetectedUris,
   comparisonLabel,
   effectiveDefaultFilesEncoding,
@@ -17,6 +21,8 @@ import {
   isDocumentEncodingMatch,
   isManualEncodingOverride,
   isReopenableScheme,
+  loadedMultiDiffComparisons,
+  sameComparison,
   sameEncoding,
   uniqueCandidates,
 } from "./editorEncodingState.js";
@@ -191,87 +197,205 @@ function singleGitBasisLine(res: SideResolution): string {
   return t("No encoding rule is configured for this Git file.");
 }
 
+export interface ComparisonHealth {
+  readonly warn: boolean;
+  readonly suffix: string;
+  readonly ruleMatch: RuleMatch | undefined;
+  readonly candidates: readonly string[];
+  readonly hasVirtualSide: boolean;
+  readonly hasIso2022JpSide: boolean;
+  readonly targetMismatch: boolean;
+  readonly ruleMismatch: boolean;
+  readonly sidesDiffer: boolean;
+  readonly unconfirmedWorkingFile: boolean;
+  readonly resolutions: readonly SideResolution[];
+  readonly encodings: readonly string[];
+}
+
+export function comparisonDisplayName(input: ComparisonInput): string {
+  const target =
+    input.modified.scheme === "file" || input.modified.scheme === "git"
+      ? fileUriForResource(input.modified)
+      : fileUriForResource(input.original);
+  return path.basename(target.fsPath || target.path || input.modified.path || input.original.path);
+}
+
+export function evaluateComparisonHealth(comparison: ComparisonInput): ComparisonHealth {
+  const [leftUri, rightUri] = [comparison.original, comparison.modified];
+  const sides = [
+    {
+      uri: leftUri,
+      doc: findDocument(leftUri),
+      res: currentSideResolution(leftUri, rightUri),
+      directMatch: resolveRule(leftUri),
+    },
+    {
+      uri: rightUri,
+      doc: findDocument(rightUri),
+      res: currentSideResolution(rightUri, leftUri),
+      directMatch: resolveRule(rightUri),
+    },
+  ] as const;
+  const candidates = uniqueCandidates(sides.map((side) => side.res));
+  const hasVirtualSide = sides.some((side) => !isReopenableScheme(side.uri.scheme));
+  const hasIso2022JpSide = sides.some(
+    (side) => side.res.encoding?.toLowerCase() === ISO2022JP_ENCODING,
+  );
+  const targetMismatch = sides.some(
+    (side) =>
+      isReopenableScheme(side.uri.scheme) &&
+      side.res.encoding &&
+      isReopenableEncoding(side.res.encoding) &&
+      side.doc &&
+      !sameEncoding(side.doc.encoding, side.res.encoding),
+  );
+  const ruleMismatch = sides.some(
+    (side) =>
+      isReopenableScheme(side.uri.scheme) &&
+      side.directMatch &&
+      side.doc &&
+      !sameEncoding(side.doc.encoding, side.directMatch.rule.encoding),
+  );
+  const sidesDiffer =
+    !!sides[0].doc && !!sides[1].doc && !sameEncoding(sides[0].doc.encoding, sides[1].doc.encoding);
+  const unconfirmedWorkingFile = sides.some(
+    (side) => side.res.keepCurrentEncoding && side.doc && !side.doc.isDirty,
+  );
+  const warn =
+    hasIso2022JpSide ||
+    candidates.length > 0 ||
+    targetMismatch ||
+    ruleMismatch ||
+    sidesDiffer ||
+    unconfirmedWorkingFile;
+  const ruleMatch =
+    sides.find((side) => side.directMatch)?.directMatch ??
+    sides.find((side) => side.res.match)?.res.match;
+  const suffix = comparisonStatusSuffix(hasIso2022JpSide, ruleMatch, candidates);
+  const encodings = [
+    ...new Set(
+      sides
+        .map((side) => side.doc?.encoding.toLowerCase())
+        .filter((encoding): encoding is string => Boolean(encoding)),
+    ),
+  ];
+  return {
+    warn,
+    suffix,
+    ruleMatch,
+    candidates,
+    hasVirtualSide,
+    hasIso2022JpSide,
+    targetMismatch,
+    ruleMismatch,
+    sidesDiffer,
+    unconfirmedWorkingFile,
+    resolutions: sides.map((side) => side.res),
+    encodings,
+  };
+}
+
+const MAX_TOOLTIP_MULTI_DIFF_FILES = 8;
+
+function summarizeMultiDiff(
+  active: ActiveComparison,
+  multiDiffs: readonly ActiveComparison[],
+): {
+  readonly otherAttentionCount: number;
+  readonly distinctEncodingCount: number;
+  readonly summarySuffix: string;
+  readonly breakdownLines: readonly string[];
+} {
+  const entries: Array<{
+    readonly comparison: ActiveComparison;
+    readonly health: ComparisonHealth;
+    readonly isActive: boolean;
+  }> = [];
+  const distinctEncodings = new Set<string>();
+  let otherAttentionCount = 0;
+
+  for (const entry of loadedMultiDiffComparisons(multiDiffs, active)) {
+    const health = evaluateComparisonHealth(entry);
+    for (const encoding of health.encodings) {
+      distinctEncodings.add(encoding);
+    }
+    const isActive = sameComparison(entry, active);
+    if (!isActive && health.warn) {
+      otherAttentionCount += 1;
+    }
+    entries.push({ comparison: entry, health, isActive });
+  }
+
+  const distinctEncodingCount = distinctEncodings.size;
+  let summarySuffix = "";
+  if (otherAttentionCount > 0 && distinctEncodingCount > 1) {
+    summarySuffix =
+      otherAttentionCount === 1
+        ? ` (${t("+1 warning · {0} encodings", distinctEncodingCount)})`
+        : ` (${t("+{0} warnings · {1} encodings", otherAttentionCount, distinctEncodingCount)})`;
+  } else if (otherAttentionCount > 0) {
+    summarySuffix =
+      otherAttentionCount === 1
+        ? ` (${t("+1 warning")})`
+        : ` (${t("+{0} warnings", otherAttentionCount)})`;
+  } else if (distinctEncodingCount > 1) {
+    summarySuffix = ` (${t("{0} encodings", distinctEncodingCount)})`;
+  }
+
+  const ordered = [...entries].sort((a, b) => {
+    if (a.health.warn !== b.health.warn) return a.health.warn ? -1 : 1;
+    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    return 0;
+  });
+  const breakdownLines: string[] = [];
+  if (entries.length > 1) {
+    breakdownLines.push(t("Files in this multi-file diff:"));
+    for (const item of ordered.slice(0, MAX_TOOLTIP_MULTI_DIFF_FILES)) {
+      const marker = item.health.warn ? "!" : "•";
+      breakdownLines.push(
+        `${marker} ${comparisonDisplayName(item.comparison)}: ${comparisonLabel(item.comparison)}${item.health.suffix}`,
+      );
+    }
+    if (ordered.length > MAX_TOOLTIP_MULTI_DIFF_FILES) {
+      breakdownLines.push(t("...and {0} more", ordered.length - MAX_TOOLTIP_MULTI_DIFF_FILES));
+    }
+  }
+  return { otherAttentionCount, distinctEncodingCount, summarySuffix, breakdownLines };
+}
+
 /** Updates the Auto Encoding status bar item for the active document or comparison view. */
 export function updateStatus(status: vscode.StatusBarItem, document: vscode.TextDocument): void {
   status.command = "autoEncoding.inspectActiveFile";
   const comparison = activeComparison();
   if (comparison) {
-    const [leftUri, rightUri] = [comparison.original, comparison.modified];
-    const sides = [
-      {
-        uri: leftUri,
-        doc: findDocument(leftUri),
-        res: currentSideResolution(leftUri, rightUri),
-        directMatch: resolveRule(leftUri),
-      },
-      {
-        uri: rightUri,
-        doc: findDocument(rightUri),
-        res: currentSideResolution(rightUri, leftUri),
-        directMatch: resolveRule(rightUri),
-      },
-    ] as const;
-    const candidates = uniqueCandidates(sides.map((side) => side.res));
-    const hasVirtualSide = sides.some((side) => !isReopenableScheme(side.uri.scheme));
-    const hasIso2022JpSide = sides.some(
-      (side) => side.res.encoding?.toLowerCase() === ISO2022JP_ENCODING,
-    );
-    const targetMismatch = sides.some(
-      (side) =>
-        isReopenableScheme(side.uri.scheme) &&
-        side.res.encoding &&
-        isReopenableEncoding(side.res.encoding) &&
-        side.doc &&
-        !sameEncoding(side.doc.encoding, side.res.encoding),
-    );
-    const ruleMismatch = sides.some(
-      (side) =>
-        isReopenableScheme(side.uri.scheme) &&
-        side.directMatch &&
-        side.doc &&
-        !sameEncoding(side.doc.encoding, side.directMatch.rule.encoding),
-    );
-    const sidesDiffer =
-      !!sides[0].doc && !!sides[1].doc && !sameEncoding(sides[0].doc.encoding, sides[1].doc.encoding);
-    const unconfirmedWorkingFile = sides.some(
-      (side) => side.res.keepCurrentEncoding && side.doc && !side.doc.isDirty,
-    );
-    const warn =
-      hasIso2022JpSide ||
-      candidates.length > 0 ||
-      targetMismatch ||
-      ruleMismatch ||
-      sidesDiffer ||
-      unconfirmedWorkingFile;
-    const ruleMatch =
-      sides.find((side) => side.directMatch)?.directMatch ??
-      sides.find((side) => side.res.match)?.res.match;
-    const suffix = comparisonStatusSuffix(hasIso2022JpSide, ruleMatch, candidates);
-    status.text = `${warn ? "$(warning)" : "$(symbol-text)"} ${comparisonLabel(comparison)}${suffix}`;
+    const health = evaluateComparisonHealth(comparison);
+    const multiDiffs = comparison.multiDiff ? activeMultiDiffComparisons() : [];
+    const multiSummary =
+      multiDiffs.length > 1 ? summarizeMultiDiff(comparison, multiDiffs) : undefined;
+    const warn = health.warn || (multiSummary?.otherAttentionCount ?? 0) > 0;
+    const activePrefix =
+      multiSummary !== undefined ? `${comparisonDisplayName(comparison)} · ` : "";
+    status.text = `${warn ? "$(warning)" : "$(symbol-text)"} ${activePrefix}${comparisonLabel(comparison)}${health.suffix}${multiSummary?.summarySuffix ?? ""}`;
     status.backgroundColor = warn
       ? new vscode.ThemeColor("statusBarItem.warningBackground")
       : undefined;
-    const basisLine = comparisonBasisLine(
-      ruleMatch,
-      candidates,
-      sides.map((side) => side.res),
-    );
-    const stateLine = hasIso2022JpSide
+    const basisLine = comparisonBasisLine(health.ruleMatch, health.candidates, health.resolutions);
+    const stateLine = health.hasIso2022JpSide
       ? t(
           "One side is ISO-2022-JP (JIS). Because VS Code cannot open it natively, click to convert and save the working file as UTF-8, etc.",
         )
-      : candidates.length > 0
+      : health.candidates.length > 0
         ? t("Multiple encoding candidates match, so auto-reopen was skipped. Click to choose and reopen.")
-        : ruleMatch && sides.some((side) => side.res.actualMismatch)
+        : health.ruleMatch && health.resolutions.some((res) => res.actualMismatch)
           ? t(
               "One side differs from the configured rule; displaying the detected encoding to prevent mojibake.",
             )
-          : unconfirmedWorkingFile
+          : health.unconfirmedWorkingFile
             ? UNCONFIRMED_RULE_MESSAGE
-            : ruleMismatch || targetMismatch
+            : health.ruleMismatch || health.targetMismatch
               ? t("One side differs from the expected encoding.")
-              : sidesDiffer
-                ? hasVirtualSide
+              : health.sidesDiffer
+                ? health.hasVirtualSide
                   ? t(
                       "Virtual snapshot sides cannot change encoding due to VS Code limitations; only the working/Git side is aligned. Click to open the working file in a standard editor.",
                     )
@@ -285,6 +409,7 @@ export function updateStatus(status: vscode.StatusBarItem, document: vscode.Text
         : t("Shows the encodings currently used to read both sides of the Git comparison."),
       basisLine,
       stateLine,
+      ...(multiSummary?.breakdownLines ?? []),
       t(
         "Click to reopen, register an encoding rule, or open the working file in a standard editor. Reopening changes display only and never modifies files.",
       ),

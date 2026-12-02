@@ -1796,3 +1796,67 @@ test("in-place Git side alignment refreshes the comparison status bar when the w
   );
   assert.equal(h.status.backgroundColor, undefined);
 });
+
+test("Agents Window Changes view with mixed encodings aligns without warning toasts and surfaces diagnostics on tied files", async (t) => {
+  const h = await harness(t, {
+    "sjis.dat": SJIS_JA,
+    "eucjp.dat": EUC_JA,
+    "tied.dat": TIED_KANJI,
+  });
+  h.config.set("autoReopen", false);
+
+  const sjisFile = h.makeDoc("sjis.dat", "utf8");
+  const sjisGit = h.makeDoc(
+    "sjis.dat",
+    "utf8",
+    "broken",
+    new Uri(sjisFile.uri.fsPath, "git", JSON.stringify({ path: sjisFile.uri.fsPath, ref: "HEAD" })),
+  );
+  const eucFile = h.makeDoc("eucjp.dat", "utf8");
+  const eucGit = h.makeDoc(
+    "eucjp.dat",
+    "utf8",
+    "broken",
+    new Uri(eucFile.uri.fsPath, "git", JSON.stringify({ path: eucFile.uri.fsPath, ref: "HEAD" })),
+  );
+  const tiedFile = h.makeDoc("tied.dat", "utf8");
+  const tiedGit = h.makeDoc(
+    "tied.dat",
+    "utf8",
+    "broken",
+    new Uri(tiedFile.uri.fsPath, "git", JSON.stringify({ path: tiedFile.uri.fsPath, ref: "HEAD" })),
+  );
+
+  h.setActiveTab({ input: undefined, label: "Changes", isPreview: false });
+  h.window.activeTextEditor = { document: sjisFile };
+  h.window.visibleTextEditors = [
+    { document: sjisGit },
+    { document: sjisFile },
+    { document: eucGit },
+    { document: eucFile },
+    { document: tiedGit },
+    { document: tiedFile },
+  ];
+
+  h.events.get("visible")?.fire(h.window.visibleTextEditors);
+  await h.waitFor(
+    () =>
+      sjisGit.encoding === "shiftjis" &&
+      sjisFile.encoding === "shiftjis" &&
+      eucGit.encoding === "eucjp" &&
+      eucFile.encoding === "eucjp",
+    "mixed-encoding Agents Window Changes pairs aligned despite autoReopen=false",
+  );
+  await h.settle(50);
+
+  assert.equal(tiedGit.encoding, "utf8");
+  assert.equal(tiedFile.encoding, "utf8");
+  assert.deepEqual(h.warnings, []);
+  assert.deepEqual(h.diagnosticsFor("sjis.dat"), []);
+  assert.deepEqual(h.diagnosticsFor("eucjp.dat"), []);
+  const tiedDiags = h.diagnosticsFor("tied.dat");
+  assert.equal(tiedDiags.length, 1);
+  assert.match(tiedDiags[0]?.message ?? "", /Candidates: Shift JIS \/ CP932 \/ EUC-JP/);
+  assert.match(h.status.text, /^\$\(warning\) sjis\.dat · Left \(Git\): Shift JIS \/ CP932 \/ Right \(Working\): Shift JIS \/ CP932 \(\+1 warning · 3 encodings\)$/);
+  assert.ok(h.status.backgroundColor);
+});

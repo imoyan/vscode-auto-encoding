@@ -13,6 +13,7 @@ import {
 import { EncodingDecorationProvider } from "./ruleDecorations.js";
 import {
   inspectActiveFile,
+  isUriLike,
   updateStatus,
 } from "./editorEncoding.js";
 import { configureFolder } from "./ruleCommands.js";
@@ -48,8 +49,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("autoEncoding.configureFile", async (uri?: vscode.Uri) =>
       configureFolder(uri, decorationProvider, settingsQueue, true),
     ),
-    vscode.commands.registerCommand("autoEncoding.inspectActiveFile", async () => {
-      await inspectActiveFile();
+    vscode.commands.registerCommand("autoEncoding.inspectActiveFile", async (uri?: unknown) => {
+      await inspectActiveFile(isUriLike(uri) ? uri : undefined);
       coordinator.refreshAfterComparisonAlignment();
     }),
     vscode.commands.registerCommand(

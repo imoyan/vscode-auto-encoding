@@ -17,6 +17,7 @@ export {
   isInActiveComparison,
   isManualEncodingOverride,
   isOpeningDocument,
+  isUriLike,
   markAutoReopenFailed,
   waitForOpeningDocument,
 } from "./editorEncodingState.js";

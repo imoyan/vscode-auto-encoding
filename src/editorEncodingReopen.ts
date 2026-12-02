@@ -28,12 +28,15 @@ import {
   markAutoReopenFailed,
   openingDocuments,
   pendingAlignHints,
+  sameComparison,
   sameEncoding,
   setBounded,
+  visibleEmbeddedComparisons,
 } from "./editorEncodingState.js";
 import {
   canReopenWithDetectedEncoding,
   canReopenWithRule,
+  currentFileInspection,
   inspectFileDocument,
   resolveComparisonSides,
   resolveSingleSide,
@@ -82,38 +85,45 @@ function autoAlignEnabled(comparison: ActiveComparison): boolean {
   return configurationFor(scopeUri).get<boolean>("autoReopenGitComparison", true);
 }
 
-function visibleEmbeddedGitComparisons(
-  hintUris: readonly vscode.Uri[] = [],
-): readonly ActiveComparison[] {
-  const seen = new Set<string>();
-  const comparisons: ActiveComparison[] = [];
-  const pushGitUri = (gitUri: vscode.Uri): void => {
-    if (gitUri.scheme !== "git" || comparisons.length >= MAX_MULTI_DIFF_ENTRIES) return;
-    const key = gitUri.toString();
-    if (seen.has(key)) return;
-    seen.add(key);
-    const fileUri = fileUriForResource(gitUri);
-    comparisons.push({
-      original: gitUri,
-      modified: fileUri,
-      multiDiff: true,
-    });
-  };
-  for (const hintUri of hintUris) {
-    if (hintUri.scheme === "git") {
-      pushGitUri(hintUri);
-    }
-  }
-  for (const editor of vscode.window.visibleTextEditors ?? []) {
-    if (editor.document.uri.scheme === "git") {
-      pushGitUri(editor.document.uri);
-    }
-  }
-  return comparisons;
-}
-
 let aligning = false;
 let alignAgain = false;
+
+async function alignComparison(
+  comparison: ActiveComparison,
+  requireLoadedSide: boolean,
+): Promise<boolean> {
+  if (!autoAlignEnabled(comparison)) return false;
+  if (requireLoadedSide && !findDocument(comparison.original) && !findDocument(comparison.modified)) {
+    return false;
+  }
+  const [left, right] = await resolveComparisonSides(comparison);
+  const pairs: [vscode.Uri, SideResolution][] = [
+    [comparison.original, left],
+    [comparison.modified, right],
+  ];
+  const items = pairs.flatMap(([uri, res]) => {
+    const doc = findDocument(uri);
+    if (requireLoadedSide && !doc) return [];
+    if (!isReopenableScheme(uri.scheme) || manualSides.has(uri.toString()) || !res.encoding) {
+      return [];
+    }
+    return !sameEncoding(doc?.encoding, res.encoding)
+      ? [{ uri, encoding: res.encoding, basis: res.basis }]
+      : [];
+  });
+  let changed = false;
+  if (items.length > 0) {
+    changed = (await reopenDocumentsInPlace(items)).changed;
+  }
+  for (const [uri] of pairs) {
+    if (uri.scheme !== "file") continue;
+    const doc = findDocument(uri);
+    if (doc && !doc.isClosed && !doc.isDirty && !currentFileInspection(doc)) {
+      await inspectFileDocument(doc);
+    }
+  }
+  return changed;
+}
 
 /** Keeps active Git/Multi-Diff comparisons, embedded diff views, and single Git views in the expected or detected encoding (display only, never saves). */
 export async function alignActiveComparison(hintUri?: vscode.Uri): Promise<boolean> {
@@ -137,6 +147,7 @@ export async function alignActiveComparison(hintUri?: vscode.Uri): Promise<boole
       alignAgain = false;
       const currentHints = [...pendingAlignHints.values()];
       pendingAlignHints.clear();
+      const alignedUris = new Set<string>();
       const multiDiffs = activeMultiDiffComparisons();
       if (multiDiffs.length > 0) {
         const focused = activeComparison();
@@ -145,11 +156,7 @@ export async function alignActiveComparison(hintUri?: vscode.Uri): Promise<boole
         );
         const prioritized = [...multiDiffs].sort((a, b) => {
           const rank = (entry: ActiveComparison): number => {
-            if (
-              focused &&
-              entry.original.toString() === focused.original.toString() &&
-              entry.modified.toString() === focused.modified.toString()
-            ) {
+            if (focused && sameComparison(entry, focused)) {
               return 0;
             }
             if (
@@ -166,56 +173,27 @@ export async function alignActiveComparison(hintUri?: vscode.Uri): Promise<boole
         for (const comparison of prioritized) {
           if (inspectedCount >= MAX_MULTI_DIFF_ENTRIES) break;
           if (!autoAlignEnabled(comparison)) continue;
-          const leftDoc = findDocument(comparison.original);
-          const rightDoc = findDocument(comparison.modified);
-          if (!leftDoc && !rightDoc) continue;
+          if (!findDocument(comparison.original) && !findDocument(comparison.modified)) continue;
           inspectedCount += 1;
-          const [left, right] = await resolveComparisonSides(comparison);
-          const pairs: [vscode.Uri, SideResolution, vscode.TextDocument | undefined][] = [
-            [comparison.original, left, leftDoc],
-            [comparison.modified, right, rightDoc],
-          ];
-          const items = pairs.flatMap(([uri, res, doc]) => {
-            if (!doc || !isReopenableScheme(uri.scheme) || manualSides.has(uri.toString()) || !res.encoding) {
-              return [];
-            }
-            return !sameEncoding(doc.encoding, res.encoding)
-              ? [{ uri, encoding: res.encoding, basis: res.basis }]
-              : [];
-          });
-          if (items.length > 0) {
-            const result = await reopenDocumentsInPlace(items);
-            if (result.changed) {
-              changed = true;
-            }
+          alignedUris.add(comparison.original.toString());
+          alignedUris.add(comparison.modified.toString());
+          if (await alignComparison(comparison, true)) {
+            changed = true;
           }
         }
-        continue;
-      }
-      const comparison = activeComparison();
-      if (comparison) {
-        if (!autoAlignEnabled(comparison)) break;
-        const [left, right] = await resolveComparisonSides(comparison);
-        const pairs: [vscode.Uri, SideResolution][] = [
-          [comparison.original, left],
-          [comparison.modified, right],
-        ];
-        const items = pairs.flatMap(([uri, res]) => {
-          if (!isReopenableScheme(uri.scheme) || manualSides.has(uri.toString()) || !res.encoding) {
-            return [];
+      } else {
+        const comparison = activeComparison();
+        if (comparison) {
+          alignedUris.add(comparison.original.toString());
+          alignedUris.add(comparison.modified.toString());
+          if (await alignComparison(comparison, false)) {
+            changed = true;
           }
-          return !sameEncoding(findDocument(uri)?.encoding, res.encoding)
-            ? [{ uri, encoding: res.encoding, basis: res.basis }]
-            : [];
-        });
-        if (items.length > 0) {
-          changed = (await reopenDocumentsInPlace(items)).changed || changed;
         }
-        continue;
       }
       const singleUri = activeSingleGit();
-      if (singleUri) {
-        if (!autoAlignSingleEnabled(singleUri)) break;
+      if (singleUri && !alignedUris.has(singleUri.toString()) && autoAlignSingleEnabled(singleUri)) {
+        alignedUris.add(singleUri.toString());
         const res = await resolveSingleSide(singleUri);
         if (
           !manualSides.has(singleUri.toString()) &&
@@ -223,32 +201,26 @@ export async function alignActiveComparison(hintUri?: vscode.Uri): Promise<boole
           !sameEncoding(findDocument(singleUri)?.encoding, res.encoding)
         ) {
           changed =
-            (await reopenDocumentsInPlace([{ uri: singleUri, encoding: res.encoding, basis: res.basis }]))
-              .changed || changed;
+            (
+              await reopenDocumentsInPlace([
+                { uri: singleUri, encoding: res.encoding, basis: res.basis },
+              ])
+            ).changed || changed;
         }
-        continue;
       }
-      const embedded = visibleEmbeddedGitComparisons(currentHints);
-      for (const embeddedComparison of embedded) {
-        if (!autoAlignEnabled(embeddedComparison)) continue;
-        const leftDoc = findDocument(embeddedComparison.original);
-        const rightDoc = findDocument(embeddedComparison.modified);
-        if (!leftDoc && !rightDoc) continue;
-        const [left, right] = await resolveComparisonSides(embeddedComparison);
-        const pairs: [vscode.Uri, SideResolution, vscode.TextDocument | undefined][] = [
-          [embeddedComparison.original, left, leftDoc],
-          [embeddedComparison.modified, right, rightDoc],
-        ];
-        const items = pairs.flatMap(([uri, res, doc]) => {
-          if (!doc || !isReopenableScheme(uri.scheme) || manualSides.has(uri.toString()) || !res.encoding) {
-            return [];
+      const remainingHints = currentHints.filter((uri) => !alignedUris.has(uri.toString()));
+      if (remainingHints.length > 0) {
+        const embedded = visibleEmbeddedComparisons(remainingHints);
+        for (const embeddedComparison of embedded) {
+          if (
+            alignedUris.has(embeddedComparison.original.toString()) &&
+            alignedUris.has(embeddedComparison.modified.toString())
+          ) {
+            continue;
           }
-          return !sameEncoding(doc.encoding, res.encoding)
-            ? [{ uri, encoding: res.encoding, basis: res.basis }]
-            : [];
-        });
-        if (items.length > 0) {
-          changed = (await reopenDocumentsInPlace(items)).changed || changed;
+          if (await alignComparison(embeddedComparison, true)) {
+            changed = true;
+          }
         }
       }
     } while (alignAgain);

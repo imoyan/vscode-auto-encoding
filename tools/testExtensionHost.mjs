@@ -58,11 +58,17 @@ try {
   const shiftJisNext = Buffer.from([
     0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea, 0x83, 0x65, 0x83, 0x58, 0x83, 0x67, 0x0a,
   ]);
+  const eucJpHead = Buffer.from([0xc6, 0xfc, 0xcb, 0xdc, 0xb8, 0xec, 0x0a]);
+  const tiedKanjiHead = Buffer.from([0xe0, 0xe8, 0xe0, 0xe8, 0x0a]);
   await fs.writeFile(path.join(tracked, "sjis-rule.dat"), shiftJisHead);
   await fs.writeFile(path.join(tracked, "sjis-open.dat"), shiftJisHead);
   await fs.writeFile(path.join(tracked, "sjis-auto-work.dat"), shiftJisHead);
   await fs.writeFile(path.join(tracked, "sjis-auto-commit.dat"), shiftJisHead);
   await fs.writeFile(path.join(tracked, "sjis-deleted.dat"), shiftJisHead);
+  await fs.writeFile(path.join(tracked, "md-utf8.dat"), Buffer.from("日本語\n", "utf8"));
+  await fs.writeFile(path.join(tracked, "md-sjis.dat"), shiftJisHead);
+  await fs.writeFile(path.join(tracked, "md-eucjp.dat"), eucJpHead);
+  await fs.writeFile(path.join(tracked, "md-tied.dat"), tiedKanjiHead);
   const scmFixtures = [
     ["CanonicalComparison.java", [0x81, 0xe0]],
     ["LegacyComparison.java", [0x87, 0x90]],
@@ -90,6 +96,10 @@ try {
       "sjis-auto-work.dat",
       "sjis-auto-commit.dat",
       "sjis-deleted.dat",
+      "md-utf8.dat",
+      "md-sjis.dat",
+      "md-eucjp.dat",
+      "md-tied.dat",
       ...scmFixtures.map(([name]) => name),
     ],
     ["-c", "user.name=Host Test", "-c", "user.email=host@example.invalid", "commit", "-m", "テスト用基準"],

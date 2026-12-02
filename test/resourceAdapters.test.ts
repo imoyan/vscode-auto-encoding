@@ -60,6 +60,56 @@ test("resource rules preserve remote URI identity", () => {
   assert.equal(rules.fileUriForResource(remote), remote);
 });
 
+test("fileUriForResource resolves JSON query path on git URIs with .git suffix", () => {
+  const makeFileUri = (filePath: string) => ({
+    scheme: "file",
+    fsPath: filePath,
+    path: filePath,
+    query: "",
+    fragment: "",
+    with(change: { query?: string; fragment?: string }) {
+      return { ...this, ...change };
+    },
+  });
+  const rules = loadModule<{
+    fileUriForResource(uri: { scheme: string; fsPath: string; path: string; query: string }): {
+      scheme: string;
+      fsPath: string;
+    };
+  }>("workspaceRules.ts", {
+    "node:path": path,
+    vscode: { Uri: { file: makeFileUri } },
+    "./rules.js": {},
+    "./boundedGlob.js": {},
+    "./l10n.js": { t: (s: string) => s },
+  });
+  const quickDiffGitUri = {
+    scheme: "git",
+    fsPath: "/workspace/legacy.dat.git",
+    path: "/workspace/legacy.dat.git",
+    query: JSON.stringify({ path: "/workspace/legacy.dat", ref: "" }),
+  };
+  const resolved = rules.fileUriForResource(quickDiffGitUri);
+  assert.equal(resolved.scheme, "file");
+  assert.equal(resolved.fsPath, "/workspace/legacy.dat");
+
+  const plainQueryGitUri = {
+    scheme: "git",
+    fsPath: "/workspace/legacy.dat",
+    path: "/workspace/legacy.dat",
+    query: "ref=HEAD",
+  };
+  assert.equal(rules.fileUriForResource(plainQueryGitUri).fsPath, "/workspace/legacy.dat");
+
+  const windowsQueryGitUri = {
+    scheme: "git",
+    fsPath: "C:\\workspace\\legacy.dat.git",
+    path: "/c:/workspace/legacy.dat.git",
+    query: JSON.stringify({ path: "C:\\workspace\\legacy.dat", ref: "" }),
+  };
+  assert.equal(rules.fileUriForResource(windowsQueryGitUri).fsPath, "c:\\workspace\\legacy.dat");
+});
+
 test("conversion refresh only reloads an already-open clean document", async () => {
   const uri = { toString: () => "file:///work/a.txt" };
   const documents: Array<{ uri: typeof uri; isDirty: boolean }> = [];

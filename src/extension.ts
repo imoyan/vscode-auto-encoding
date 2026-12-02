@@ -12,7 +12,6 @@ import {
 } from "./workspaceRules.js";
 import { EncodingDecorationProvider } from "./ruleDecorations.js";
 import {
-  activeComparisonDocument,
   inspectActiveFile,
   updateStatus,
 } from "./editorEncoding.js";
@@ -51,8 +50,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand("autoEncoding.inspectActiveFile", async () => {
       await inspectActiveFile();
-      const active = vscode.window.activeTextEditor?.document ?? activeComparisonDocument();
-      if (active && !active.isClosed) coordinator.updateDocumentState(active);
+      coordinator.refreshAfterComparisonAlignment();
     }),
     vscode.commands.registerCommand(
       "autoEncoding.convertFile",

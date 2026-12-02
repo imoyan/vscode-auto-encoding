@@ -17,6 +17,7 @@ import {
 } from "./workspaceRules.js";
 import {
   activeComparisonDocument,
+  activeComparisonDocuments,
   alignActiveComparison,
   autoReopenWithDetectedEncoding,
   clearAutoReopenFailure,
@@ -32,6 +33,7 @@ import {
   inspectActiveFile,
   inspectFileDocument,
   isDocumentEncodingMatch,
+  isInActiveComparison,
   isInAutoAlignedComparison,
   isManualEncodingOverride,
   isOpeningDocument,
@@ -132,18 +134,38 @@ export class DocumentCoordinator {
     const activeStatusDoc = vscode.window.activeTextEditor?.document ?? activeComparisonDocument();
     if (activeStatusDoc?.uri.toString() === document.uri.toString()) {
       updateStatus(this.status, document);
+    } else if (activeStatusDoc && !activeStatusDoc.isClosed && isInActiveComparison(document)) {
+      updateStatus(this.status, activeStatusDoc);
+    }
+  }
+
+  public refreshAfterComparisonAlignment(sourceDocument?: vscode.TextDocument): void {
+    const refreshed = new Set<string>();
+    const refreshDoc = (doc: vscode.TextDocument | undefined): void => {
+      if (!doc) return;
+      const key = doc.uri.toString();
+      if (refreshed.has(key)) return;
+      refreshed.add(key);
+      this.updateDocumentState(doc);
+    };
+    if (sourceDocument) {
+      refreshDoc(findOpenDocument(sourceDocument.uri) ?? sourceDocument);
+    }
+    for (const sideDoc of activeComparisonDocuments()) {
+      refreshDoc(sideDoc);
+    }
+    const active = vscode.window.activeTextEditor?.document ?? activeComparisonDocument();
+    if (active && !active.isClosed) {
+      refreshDoc(active);
+    } else if (!sourceDocument && !vscode.window.activeTextEditor) {
+      this.status.hide();
     }
   }
 
   public async alignThenRefreshStatus(): Promise<void> {
     try {
       await alignActiveComparison();
-      const active = vscode.window.activeTextEditor?.document ?? activeComparisonDocument();
-      if (active && !active.isClosed) {
-        this.updateDocumentState(active);
-      } else if (!vscode.window.activeTextEditor) {
-        this.status.hide();
-      }
+      this.refreshAfterComparisonAlignment();
     } catch (error) {
       if (!notifyConfigurationLimit(error)) throw error;
     }
@@ -359,8 +381,7 @@ export class DocumentCoordinator {
       document.uri.scheme !== "file"
     ) {
       await alignActiveComparison(document.uri);
-      const currentDoc = findOpenDocument(document.uri) ?? document;
-      this.updateDocumentState(currentDoc);
+      this.refreshAfterComparisonAlignment(document);
       return undefined;
     }
     if (!isVisibleDocument(document)) {

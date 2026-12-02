@@ -72,6 +72,13 @@ class Uri {
   }
 }
 
+class TabInputTextDiff {
+  public constructor(
+    public readonly original: Uri,
+    public readonly modified: Uri,
+  ) {}
+}
+
 class Diagnostic {
   public source?: string;
   public code?: string;
@@ -344,9 +351,22 @@ async function harness(t: TestContext, files: Record<string, Uint8Array>) {
     onDidChangeWorkspaceFolders: on("folders"),
   };
 
+  let activeTab: { input: unknown; label: string; isPreview: boolean } | undefined;
+  const tabGroups = {
+    get activeTabGroup() {
+      return { activeTab };
+    },
+    get all() {
+      return [{ activeTab }];
+    },
+    onDidChangeTabs: on("tabs"),
+    onDidChangeTabGroups: on("tabGroups"),
+  };
+
   const window = {
     activeTextEditor: undefined as { document: MockDoc } | undefined,
     visibleTextEditors: [] as Array<{ document: MockDoc }>,
+    tabGroups,
     onDidChangeActiveTextEditor: on("active"),
     onDidChangeVisibleTextEditors: on("visible"),
     createStatusBarItem: () => status,
@@ -387,6 +407,7 @@ async function harness(t: TestContext, files: Record<string, Uint8Array>) {
 
   const vscode = {
     Uri,
+    TabInputTextDiff,
     Diagnostic,
     DiagnosticSeverity: { Warning: 1 },
     ThemeColor: class { public constructor(public readonly id: string) {} },
@@ -498,6 +519,10 @@ async function harness(t: TestContext, files: Record<string, Uint8Array>) {
       vscode.commands.executeCommand(`autoEncoding.${name}`, ...args),
     setDecodeOverride: (fn: typeof decodeOverride) => { decodeOverride = fn; },
     setOpenDocumentOverride: (fn: typeof openDocumentOverride) => { openDocumentOverride = fn; },
+    makeDoc,
+    setActiveTab: (tab: { input: unknown; label: string; isPreview: boolean } | undefined) => {
+      activeTab = tab;
+    },
     diagnosticsFor: (name: string) => diagnosticsMap.get(Uri.file(path.join(root, name)).toString()) ?? [],
     diagnosticsForUri: (uri: Uri) => diagnosticsMap.get(uri.toString()) ?? [],
     currentInspection: (doc: MockDoc) => runtime.currentFileInspection(doc as unknown as import("vscode").TextDocument),
@@ -1723,4 +1748,51 @@ test("likely CJK rule confirmation with gb18030 enabled, identical-text Western 
   await h.closeDoc(frenchDoc);
   assert.equal(h.status.visible, false);
   assert.equal(h.currentInspection(frenchDoc), undefined);
+});
+
+test("in-place Git side alignment refreshes the comparison status bar when the working editor holds active focus", async (t) => {
+  const h = await harness(t, { "sjis-open.dat": SJIS_JA });
+  const fileDoc = h.makeDoc("sjis-open.dat", "shiftjis");
+  const gitUri = new Uri(fileDoc.uri.fsPath, "git", "ref=HEAD");
+  const gitDoc = h.makeDoc("sjis-open.dat", "utf8", "broken", gitUri);
+
+  h.setActiveTab({
+    input: new TabInputTextDiff(gitUri, fileDoc.uri),
+    label: "sjis-open.dat (Working Tree)",
+    isPreview: false,
+  });
+  h.window.activeTextEditor = { document: fileDoc };
+  h.window.visibleTextEditors = [{ document: gitDoc }, { document: fileDoc }];
+
+  let releaseOpen: (() => void) | undefined;
+  const openStarted = new Promise<void>((resolve) => {
+    h.setOpenDocumentOverride(async (uri, opts, fallback) => {
+      if (uri.scheme === "git") {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseOpen = done;
+        });
+      }
+      return fallback(uri, opts);
+    });
+  });
+
+  h.events.get("open")?.fire(gitDoc);
+  await openStarted;
+  h.events.get("tabs")?.fire({});
+  h.events.get("active")?.fire({ document: fileDoc });
+  await h.settle(20);
+  assert.equal(
+    h.status.text,
+    "$(warning) Left (Git): UTF-8 / Right (Working): Shift JIS / CP932",
+  );
+
+  releaseOpen?.();
+  await h.waitFor(() => gitDoc.encoding === "shiftjis", "git side reopened as shiftjis");
+  await h.settle(40);
+  assert.equal(
+    h.status.text,
+    "$(symbol-text) Left (Git): Shift JIS / CP932 / Right (Working): Shift JIS / CP932",
+  );
+  assert.equal(h.status.backgroundColor, undefined);
 });

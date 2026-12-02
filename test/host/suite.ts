@@ -294,6 +294,18 @@ export async function run(): Promise<void> {
   assert.deepEqual(nonModalResponses, []);
 
   console.log("Host phase: git-diff-shiftjis");
+  const visibleDocumentOf = (uri: vscode.Uri): vscode.TextDocument | undefined =>
+    vscode.window.visibleTextEditors.find((editor) => editor.document.uri.toString() === uri.toString())
+      ?.document;
+  const comparisonDiagnostics = (label: string, leftUri: vscode.Uri, rightUri: vscode.Uri): string =>
+    JSON.stringify({
+      label,
+      activeTab: vscode.window.tabGroups.activeTabGroup.activeTab?.label,
+      left: documentOf(leftUri)?.encoding,
+      right: documentOf(rightUri)?.encoding,
+      visibleLeft: visibleDocumentOf(leftUri)?.encoding,
+      visibleRight: visibleDocumentOf(rightUri)?.encoding,
+    });
   const sjisWork = Uint8Array.from([
     0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea, 0x83, 0x65, 0x83, 0x58, 0x83, 0x67, 0x0a,
   ]);
@@ -313,19 +325,19 @@ export async function run(): Promise<void> {
   await vscode.commands.executeCommand("vscode.diff", ruleHead, withRule, "Shift JIS ルール比較", {
     preview: false,
   });
-  const ruleSides = () =>
-    JSON.stringify({ left: documentOf(ruleHead)?.encoding, right: documentOf(withRule)?.encoding });
   await waitFor(
     () =>
-      documentOf(ruleHead)?.encoding === "shiftjis" && documentOf(withRule)?.encoding === "shiftjis",
-    ruleSides,
+      visibleDocumentOf(ruleHead)?.encoding === "shiftjis" &&
+      visibleDocumentOf(withRule)?.encoding === "shiftjis",
+    () => comparisonDiagnostics("Shift JIS ルール比較", ruleHead, withRule),
   );
+  assert.equal(vscode.window.tabGroups.activeTabGroup.activeTab?.label, "Shift JIS ルール比較");
   await waitFor(
     () =>
-      !!documentOf(ruleHead)?.getText().includes("日本語") &&
-      !!documentOf(withRule)?.getText().includes("日本語テスト"),
+      !!visibleDocumentOf(ruleHead)?.getText().includes("日本語") &&
+      !!visibleDocumentOf(withRule)?.getText().includes("日本語テスト"),
     () =>
-      `Git側が文字化けしています: ${documentOf(ruleHead)?.getText()} / ${documentOf(withRule)?.getText()}`,
+      `Git側が文字化けしています: ${visibleDocumentOf(ruleHead)?.getText()} / ${visibleDocumentOf(withRule)?.getText()}`,
   );
   assert.deepEqual(Buffer.from(await vscode.workspace.fs.readFile(withRule)), Buffer.from(sjisWork));
 
@@ -338,20 +350,25 @@ export async function run(): Promise<void> {
     "Shift JIS 開き直し比較",
     { preview: false },
   );
-  const openSides = () =>
-    JSON.stringify({
-      left: documentOf(openHead)?.encoding,
-      right: documentOf(withoutRule)?.encoding,
-    });
   await waitFor(
     () =>
-      documentOf(openHead)?.encoding === "shiftjis" &&
-      documentOf(withoutRule)?.encoding === "shiftjis",
-    openSides,
+      visibleDocumentOf(openHead)?.encoding === "shiftjis" &&
+      visibleDocumentOf(withoutRule)?.encoding === "shiftjis",
+    () => comparisonDiagnostics("Shift JIS 開き直し比較", openHead, withoutRule),
+  );
+  assert.equal(vscode.window.tabGroups.activeTabGroup.activeTab?.label, "Shift JIS 開き直し比較");
+  await waitFor(
+    () => !!visibleDocumentOf(openHead)?.getText().includes("日本語"),
+    () => `Git側が文字化けしています: ${visibleDocumentOf(openHead)?.getText()}`,
   );
   await waitFor(
-    () => !!documentOf(openHead)?.getText().includes("日本語"),
-    () => `Git側が文字化けしています: ${documentOf(openHead)?.getText()}`,
+    () =>
+      statusItems.some(
+        (item) =>
+          item.text ===
+          "$(symbol-text) Left (Git): Shift JIS / CP932 / Right (Working): Shift JIS / CP932",
+      ),
+    () => JSON.stringify(statusItems.map((item) => item.text)),
   );
   assert.deepEqual(
     Buffer.from(await vscode.workspace.fs.readFile(withoutRule)),
@@ -369,23 +386,19 @@ export async function run(): Promise<void> {
     "Shift JIS 自動判定比較",
     { preview: false },
   );
-  const autoWorkSides = () =>
-    JSON.stringify({
-      left: documentOf(autoWorkHead)?.encoding,
-      right: documentOf(autoWork)?.encoding,
-    });
   await waitFor(
     () =>
-      documentOf(autoWorkHead)?.encoding === "shiftjis" &&
-      documentOf(autoWork)?.encoding === "shiftjis",
-    autoWorkSides,
+      visibleDocumentOf(autoWorkHead)?.encoding === "shiftjis" &&
+      visibleDocumentOf(autoWork)?.encoding === "shiftjis",
+    () => comparisonDiagnostics("Shift JIS 自動判定比較", autoWorkHead, autoWork),
   );
+  assert.equal(vscode.window.tabGroups.activeTabGroup.activeTab?.label, "Shift JIS 自動判定比較");
   await waitFor(
     () =>
-      !!documentOf(autoWorkHead)?.getText().includes("日本語") &&
-      !!documentOf(autoWork)?.getText().includes("日本語テスト"),
+      !!visibleDocumentOf(autoWorkHead)?.getText().includes("日本語") &&
+      !!visibleDocumentOf(autoWork)?.getText().includes("日本語テスト"),
     () =>
-      `自動判定比較が文字化けしています: ${documentOf(autoWorkHead)?.getText()} / ${documentOf(autoWork)?.getText()}`,
+      `自動判定比較が文字化けしています: ${visibleDocumentOf(autoWorkHead)?.getText()} / ${visibleDocumentOf(autoWork)?.getText()}`,
   );
   assert.deepEqual(Buffer.from(await vscode.workspace.fs.readFile(autoWork)), Buffer.from(sjisWork));
 
@@ -400,23 +413,19 @@ export async function run(): Promise<void> {
     "Shift JIS 履歴比較",
     { preview: false },
   );
-  const commitSides = () =>
-    JSON.stringify({
-      left: documentOf(prevCommitUri)?.encoding,
-      right: documentOf(currCommitUri)?.encoding,
-    });
   await waitFor(
     () =>
-      documentOf(prevCommitUri)?.encoding === "shiftjis" &&
-      documentOf(currCommitUri)?.encoding === "shiftjis",
-    commitSides,
+      visibleDocumentOf(prevCommitUri)?.encoding === "shiftjis" &&
+      visibleDocumentOf(currCommitUri)?.encoding === "shiftjis",
+    () => comparisonDiagnostics("Shift JIS 履歴比較", prevCommitUri, currCommitUri),
   );
+  assert.equal(vscode.window.tabGroups.activeTabGroup.activeTab?.label, "Shift JIS 履歴比較");
   await waitFor(
     () =>
-      !!documentOf(prevCommitUri)?.getText().includes("日本語") &&
-      !!documentOf(currCommitUri)?.getText().includes("日本語テスト"),
+      !!visibleDocumentOf(prevCommitUri)?.getText().includes("日本語") &&
+      !!visibleDocumentOf(currCommitUri)?.getText().includes("日本語テスト"),
     () =>
-      `履歴比較が文字化けしています: ${documentOf(prevCommitUri)?.getText()} / ${documentOf(currCommitUri)?.getText()}`,
+      `履歴比較が文字化けしています: ${visibleDocumentOf(prevCommitUri)?.getText()} / ${visibleDocumentOf(currCommitUri)?.getText()}`,
   );
 
   const deletedFile = vscode.Uri.joinPath(tracked.uri, "sjis-deleted.dat");
@@ -425,12 +434,17 @@ export async function run(): Promise<void> {
   const openedDeleted = await vscode.workspace.openTextDocument(deletedHead);
   await vscode.window.showTextDocument(openedDeleted, { preview: false });
   await waitFor(
-    () => documentOf(deletedHead)?.encoding === "shiftjis",
-    () => `単体Git表示の文字コード: ${documentOf(deletedHead)?.encoding}`,
+    () => visibleDocumentOf(deletedHead)?.encoding === "shiftjis",
+    () =>
+      JSON.stringify({
+        activeTab: vscode.window.tabGroups.activeTabGroup.activeTab?.label,
+        encoding: documentOf(deletedHead)?.encoding,
+        visibleEncoding: visibleDocumentOf(deletedHead)?.encoding,
+      }),
   );
   await waitFor(
-    () => !!documentOf(deletedHead)?.getText().includes("日本語"),
-    () => `単体Git表示が文字化けしています: ${documentOf(deletedHead)?.getText()}`,
+    () => !!visibleDocumentOf(deletedHead)?.getText().includes("日本語"),
+    () => `単体Git表示が文字化けしています: ${visibleDocumentOf(deletedHead)?.getText()}`,
   );
   await waitFor(
     () => statusItems.some((item) => item.text === "$(symbol-text) Git: Shift JIS / CP932"),

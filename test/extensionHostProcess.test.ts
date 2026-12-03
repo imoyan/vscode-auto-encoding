@@ -28,13 +28,15 @@ test("POSIX watchdog times out and kills a child that keeps inherited stdio afte
 }, async () => {
   const temporary = await mkdtemp(path.join(tmpdir(), "ae-host-watchdog-"));
   try {
-    for (const mode of ["timeout", "exit"]) {
+    for (const mode of ["timeout", "exit"] as const) {
       const marker = path.join(temporary, mode);
+      const modeTimeoutMs = mode === "timeout" ? 1_500 : 5_000;
+      const survivorDelayMs = mode === "timeout" ? 2_200 : 300;
       const descendant = `
         const fs = require('node:fs');
         process.on('SIGTERM', () => {});
         fs.writeFileSync(process.argv[1], 'ready');
-        setTimeout(() => { fs.writeFileSync(process.argv[1], 'survived'); process.exit(0); }, 2000);
+        setTimeout(() => { fs.writeFileSync(process.argv[1], 'survived'); process.exit(0); }, ${survivorDelayMs});
       `;
       const launcher = `
         const { spawn } = require('node:child_process');
@@ -47,14 +49,21 @@ test("POSIX watchdog times out and kills a child that keeps inherited stdio afte
           }
         }, 20);
       `;
-      const result = await runExtensionHost(process.execPath, ["-e", launcher, marker, mode], options);
+      const result = await runExtensionHost(
+        process.execPath,
+        ["-e", launcher, marker, mode],
+        { ...options, timeoutMs: modeTimeoutMs },
+      );
       assert.equal(result.reason, mode);
       assert.equal(result.reaped, true);
       assert.equal(result.forced, true);
-      if (mode === "timeout") assert(result.elapsedMs >= options.timeoutMs - 50);
+      if (mode === "timeout") assert(result.elapsedMs >= modeTimeoutMs - 50);
       else assert.equal(result.code, 7);
       assert.equal(await readFile(marker, "utf8"), "ready");
-      await delay(Math.max(0, 2_150 - result.elapsedMs));
+      const verifyWindowMs = mode === "timeout"
+        ? Math.max(0, survivorDelayMs + 150 - result.elapsedMs)
+        : survivorDelayMs + 150;
+      await delay(verifyWindowMs);
       assert.equal(await readFile(marker, "utf8"), "ready", "descendant survived process-group cleanup");
     }
   } finally {

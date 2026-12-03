@@ -18,12 +18,10 @@ if (!executable && process.platform === "darwin") {
       await fs.access(candidate);
       executable = candidate;
       break;
-    } catch {
-      /* Try the other bundle executable name. */
-    }
+    } catch {}
   }
 }
-if (!executable) throw new Error("VSCODE_EXECUTABLEにVS Code実行ファイルを指定してください。");
+if (!executable) throw new Error("Set VSCODE_EXECUTABLE to the VS Code binary path.");
 await fs.access(executable);
 const tempRoot = process.platform === "win32" ? os.tmpdir() : "/tmp";
 const temporary = await fs.realpath(
@@ -152,6 +150,11 @@ try {
     plugins: [driverPlugin],
   });
   const env = { ...process.env };
+  if (process.platform !== "win32") {
+    const shortTmp = path.join(temporary, "tmp");
+    await fs.mkdir(shortTmp);
+    env.TMPDIR = shortTmp;
+  }
   env.FEG_HOST_RESULT = path.join(temporary, "passed.txt");
   env.VSCODE_CLI = "1";
   delete env.ELECTRON_RUN_AS_NODE;
@@ -193,9 +196,9 @@ try {
     process.off("SIGTERM", interrupt);
   }
   if ((await fs.readFile(env.FEG_HOST_RESULT, "utf8").catch(() => undefined)) !== "passed") {
-    throw new Error("テスト完了を確認できません。");
+    throw new Error("Extension Host E2E suite did not write completion marker.");
   }
-  console.log("Extension Hostの操作フローテストが成功しました。");
+  console.log("Extension Host E2E suite passed.");
 } finally {
   await fs.rm(temporary, { recursive: true, force: true });
 }

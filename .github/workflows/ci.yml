@@ -39,8 +39,8 @@ jobs:
           cache: npm
       - name: Install dependencies from lockfile
         run: npm ci --ignore-scripts
-      - name: Audit production dependencies
-        run: npm audit --omit=dev --audit-level=high
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
       - name: Verify types, lint, and unit tests
         run: npm run check
       - name: Verify l10n key parity

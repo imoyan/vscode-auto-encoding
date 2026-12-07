@@ -64,7 +64,7 @@
     "test:host": "node tools/testExtensionHost.mjs"
   },
   "dependencies": {
-    "minimatch": "11.0.8"
+    "minimatch": "11.0.10"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

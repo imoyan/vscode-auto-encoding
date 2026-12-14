@@ -249,7 +249,7 @@ async function verifyMultiDiff(
   const { prevCommitUri, currCommitUri } = commits;
   console.log("Host phase: multi-diff-mixed-encodings");
   const mdUtf8 = vscode.Uri.joinPath(tracked.uri, "md-utf8.dat");
-  const mdSjis = vscode.Uri.joinPath(tracked.uri, "md-sjis.dat");
+  const mdSjis = vscode.Uri.joinPath(tracked.uri, "legacy", "md-sjis.dat");
   const mdEucjp = vscode.Uri.joinPath(tracked.uri, "md-eucjp.dat");
   const mdTied = vscode.Uri.joinPath(tracked.uri, "md-tied.dat");
   const eucWork = Uint8Array.from([
@@ -360,13 +360,15 @@ async function verifyMultiDiff(
   try {
     picks.push(
       { title: "md-sjis.dat", label: "$(folder) Set Encoding Rule for This Folder" },
-      { title: "Encoding for tracked", label: "Shift JIS / CP932" },
+      { title: "Encoding for legacy", label: "Shift JIS / CP932" },
     );
     await command("inspectActiveFile", mdSjisHead);
     assert.equal(picks.length, 0);
     const rules = vscode.workspace.getConfiguration("autoEncoding", tracked.uri)
       .get<{ pattern: string; encoding: string }[]>("rules");
-    assert.ok(rules?.some((rule) => rule.pattern === "**" && rule.encoding === "shiftjis"));
+    assert.ok(rules?.some((rule) => rule.pattern === "legacy/**" && rule.encoding === "shiftjis"));
+    assert.deepEqual(rules?.filter((rule) => rule.pattern !== "legacy/**"), savedRules);
+    assert.equal(visibleDocumentOf(mdSjisHead)?.encoding, "shiftjis");
     assert.equal(visibleDocumentOf(mdSjis)?.encoding, "shiftjis");
     assert.equal(visibleDocumentOf(mdEucjp)?.encoding, "eucjp");
     assert.deepEqual(await vscode.workspace.fs.readFile(mdSjis), originalBytes);

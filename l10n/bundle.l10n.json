@@ -1,4 +1,12 @@
 {
+  "$(git-compare) Compare Working File with Git HEAD": "$(git-compare) Compare Working File with Git HEAD",
+  "HEAD may differ from the agent snapshot. Opens a separate diff.": "HEAD may differ from the agent snapshot. Opens a separate diff.",
+  "$(history) Reopen Agent Snapshot from Git": "$(history) Reopen Agent Snapshot from Git",
+  "Read the recorded Git revision using folder rules and encoding detection in a separate editor.": "Read the recorded Git revision using folder rules and encoding detection in a separate editor.",
+  "{0} — Git HEAD vs Working File": "{0} — Git HEAD vs Working File",
+  "{0} — Agent Snapshot from Git": "{0} — Agent Snapshot from Git",
+  "Could not read the requested Git version and encoding. Check the local repository and folder encoding rule.": "Could not read the requested Git version and encoding. Check the local repository and folder encoding rule.",
+  "Agent Snapshot Encoding": "Agent Snapshot Encoding",
   "This view has no working file or Git version to reopen. Open the working file to set a folder encoding.": "This view has no working file or Git version to reopen. Open the working file to set a folder encoding.",
   "Only working files and Git versions can be reopened. Virtual snapshots stay unchanged.": "Only working files and Git versions can be reopened. Virtual snapshots stay unchanged.",
   "The previous conversion may not have completed, and the backup location could not be verified.": "The previous conversion may not have completed, and the backup location could not be verified.",

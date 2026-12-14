@@ -1,3 +1,4 @@
+import { snapshotChoice, type SnapshotPlan } from "./editorEncodingSnapshot.js";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
@@ -35,6 +36,7 @@ const FILE_INSPECT_NOTE = t(
 );
 
 export type InspectAction =
+  | "snapshot"
   | "candidate"
   | "expected"
   | "choose"
@@ -183,6 +185,7 @@ export async function pickInspectionAction(
   document: vscode.TextDocument,
   comparison: ActiveComparison | undefined,
   effectiveMultiDiffs: readonly ActiveComparison[],
+  snapshot?: SnapshotPlan,
 ) {
   const details = await describeDocumentLineEndings(document);
   const resolutions = comparison
@@ -256,6 +259,7 @@ export async function pickInspectionAction(
     ? fileUri
     : comparisonConversionTarget(comparison, resolutions);
   const choices: InspectChoice[] = [];
+  if (snapshot) choices.push({ action: "snapshot", ...snapshotChoice(snapshot) });
   if (iso2022JpConvertUri) {
     const iso2022JpPreview = await iso2022JpPreviewFor(iso2022JpConvertUri);
     choices.push({

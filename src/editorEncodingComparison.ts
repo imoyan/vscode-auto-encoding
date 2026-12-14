@@ -40,10 +40,12 @@ function resolveWorkingFileRule(
 export async function classifySide(
   uri: vscode.Uri,
   counterpartUri?: vscode.Uri,
+  options?: { requireBytes: boolean },
 ): Promise<SideResolution> {
   const directMatch = resolveRule(uri);
   const preferred = syncPreferredResolution(uri, counterpartUri);
   const inspected = await inspectUriBytes(uri, preferred?.encoding ?? "utf8");
+  if (!inspected && options?.requireBytes) return {};
   if (uri.scheme === "file" && directMatch) return resolveWorkingFileRule(directMatch, inspected);
   if (!inspected) {
     return preferred

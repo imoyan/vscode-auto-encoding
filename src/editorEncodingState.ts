@@ -79,11 +79,7 @@ export const byteClassificationCache = new Map<
     readonly fingerprint: string;
     readonly statToken?: string;
     readonly expiresAt: number;
-    readonly classification: EncodingClassification;
-    readonly empty: boolean;
-    readonly replacementCharacterCount?: number;
-    readonly likelyEncoding?: string;
-    readonly likelyEquivalentEncodings?: readonly string[];
+    readonly inspection: InspectedBytes;
   }
 >();
 export const resolvedSides = new Map<

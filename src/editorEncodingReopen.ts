@@ -36,9 +36,8 @@ import {
   canReopenWithRule,
   currentFileInspection,
   inspectFileDocument,
-  resolveComparisonSides,
-  resolveSingleSide,
 } from "./editorEncodingDetection.js";
+import { resolveComparisonSides, resolveSingleSide } from "./editorEncodingComparison.js";
 
 export function isInAutoAlignedComparison(document: vscode.TextDocument): boolean {
   const multiDiffs = activeMultiDiffComparisons();

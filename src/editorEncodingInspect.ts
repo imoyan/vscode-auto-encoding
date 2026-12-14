@@ -49,13 +49,13 @@ import {
   visibleEmbeddedComparisons,
 } from "./editorEncodingState.js";
 import { comparisonDisplayName, evaluateComparisonHealth } from "./editorEncodingStatus.js";
+import { decodeCandidates, readResourceBytes } from "./editorEncodingBytes.js";
+import { inspectFileDocument } from "./editorEncodingDetection.js";
 import {
   canAlignAsciiCounterpart,
-  inspectFileDocument,
-  readResourceBytes,
   resolveComparisonSides,
   resolveSingleSide,
-} from "./editorEncodingDetection.js";
+} from "./editorEncodingComparison.js";
 import {
   reopenComparisonManually,
   reopenComparisonToExpectation,
@@ -214,25 +214,7 @@ async function decodeAndRankSideCandidates(
   if (sideCandidates.length === 0) return undefined;
   const read = await readResourceBytes(uri, maxResourceBytes(uri));
   if (!read) return undefined;
-  const decoded: Array<{ readonly encoding: string; readonly text: string }> = [];
-  for (const candidate of sideCandidates) {
-    const normalized = candidate.toLowerCase();
-    const bomLength =
-      normalized === "utf8bom" &&
-      read.bytes[0] === 0xef &&
-      read.bytes[1] === 0xbb &&
-      read.bytes[2] === 0xbf
-        ? 3
-        : 0;
-    const decodeEncoding = normalized === "utf8bom" ? "utf8" : normalized;
-    try {
-      const text = await vscode.workspace.decode(read.bytes.subarray(bomLength), {
-        encoding: decodeEncoding,
-      });
-      decoded.push({ encoding: candidate, text });
-    } catch {
-    }
-  }
+  const decoded = await decodeCandidates(read.bytes, sideCandidates);
   if (decoded.length === 0) return undefined;
   if (read.stillCurrent && !(await read.stillCurrent())) return undefined;
   return rankDecodedCandidates(decoded, { previewPrefix });

@@ -7,6 +7,7 @@ import {
   encodingInfo,
   findFileRegistration,
   findFolderRegistration,
+  findMatchingRule,
   patternForFile,
   patternForFolder,
   sanitizeRules,
@@ -208,6 +209,23 @@ async function configureTarget(
         : t("Removed encoding rule under {0}.", targetDisplayName),
     );
     return true;
+  }
+  if (fileOnly) {
+    const rules = getRules(target.folder, true);
+    const effective = findMatchingRule(rules, target.normalizedRelativePath);
+    const registered = target.findRegistration(rules, target.normalizedRelativePath);
+    if (effective && registered && effective.rule !== registered) {
+      void vscode.window.showWarningMessage(
+        t(
+          "Saved {0} as {1}, but the earlier rule {2} takes precedence. The effective encoding is {3}.",
+          targetDisplayName,
+          choice.label,
+          effective.rule.pattern,
+          encodingInfo(effective.rule.encoding).label,
+        ),
+      );
+      return true;
+    }
   }
   void vscode.window.showInformationMessage(
     fileOnly

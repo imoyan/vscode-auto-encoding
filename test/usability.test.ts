@@ -254,3 +254,22 @@ test("rule changes preserve sibling rules added while the picker is open", async
   assert.equal(h.badge("one.txt"), undefined);
   assert.equal(h.badge("two.txt")?.badge, "EJ");
 });
+
+test("updating a shadowed file rule reports the effective rule without reordering it", async (t) => {
+  const h = await harness(t, { "one.txt": "abc" });
+  h.config.set("explorerBadges", "all");
+  h.config.set("rules", [
+    { pattern: "**/*", encoding: "shiftjis" },
+    { pattern: "one.txt", encoding: "utf8" },
+  ]);
+  h.picks.push((items: Record<string, unknown>[]) =>
+    items.find((item) => item.encoding === "utf8bom"),
+  );
+  assert.equal(await h.command("configureFile", h.uri("one.txt")), true);
+  assert.equal(h.badge("one.txt")?.badge, "SJ");
+  assert.deepEqual(JSON.parse(JSON.stringify(h.config.get("rules"))), [
+    { pattern: "**/*", encoding: "shiftjis" },
+    { pattern: "one.txt", encoding: "utf8bom" },
+  ]);
+  assert.match(h.messages.at(-1) ?? "", /one\.txt.*UTF-8 with BOM.*\*\*\/\*.*Shift JIS/);
+});

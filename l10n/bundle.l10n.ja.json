@@ -269,6 +269,7 @@
   "Select the encoding to use for files under this folder": "このフォルダー以下で使う文字コードを選択",
   "Removed encoding rule for {0}.": "{0} だけの文字コード設定を解除しました。",
   "Removed encoding rule under {0}.": "{0} 以下の文字コード設定を解除しました。",
+  "Saved {0} as {1}, but the earlier rule {2} takes precedence. The effective encoding is {3}.": "{0} に {1} を登録しましたが、先にあるルール {2} が優先されます。実際に適用される文字コードは {3} です。",
   "Registered {0} as {1}.": "{0} だけを {1} として登録しました。",
   "Registered files under {0} as {1}.": "{0} 以下を {1} として登録しました。",
   "Expected encoding: {0}\nRule source: {1} / {2}": "期待する文字コード: {0}\n適用元: {1} / {2}",

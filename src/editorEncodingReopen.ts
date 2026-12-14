@@ -281,23 +281,23 @@ export async function reopenComparisonManually(
   manual: boolean,
   markAllSidesManual = manual,
 ): Promise<void> {
-  const trackedUris = markAllSidesManual
-    ? [comparison.original, comparison.modified, ...items.map((item) => item.uri)]
-    : manual
-      ? items.map((item) => item.uri)
-      : [comparison.original, comparison.modified, ...items.map((item) => item.uri)];
-  for (const uri of trackedUris) {
-    const key = uri.toString();
-    if (manual) {
-      manualSides.add(key);
-      autoDetectedUris.delete(key);
-      guessedUris.delete(key);
-    } else {
-      manualSides.delete(key);
+  const onReopened = (uri: vscode.Uri) => {
+    const tracked = markAllSidesManual && items.length === 1
+      ? [comparison.original, comparison.modified, uri]
+      : [uri];
+    for (const side of tracked) {
+      const key = side.toString();
+      if (manual) {
+        manualSides.add(key);
+        autoDetectedUris.delete(key);
+        guessedUris.delete(key);
+      } else {
+        manualSides.delete(key);
+      }
     }
-  }
+  };
   try {
-    const result = await reopenDocumentsInPlace(items);
+    const result = await reopenDocumentsInPlace(items, onReopened);
     if (result.blocked) void vscode.window.showErrorMessage(DIRTY_MESSAGE);
   } catch {
     void vscode.window.showErrorMessage(
@@ -308,6 +308,7 @@ export async function reopenComparisonManually(
 
 async function reopenDocumentsInPlace(
   items: readonly { uri: vscode.Uri; encoding: string; basis?: EncodingBasis }[],
+  onReopened?: (uri: vscode.Uri) => void,
 ): Promise<{ changed: boolean; blocked: boolean }> {
   let changed = false;
   let blocked = false;
@@ -323,6 +324,7 @@ async function reopenDocumentsInPlace(
     try {
       const previous = document?.encoding;
       const reopened = await vscode.workspace.openTextDocument(uri, { encoding });
+      if (!reopened.isClosed && sameEncoding(reopened.encoding, encoding)) onReopened?.(uri);
       if (uri.scheme === "file") {
         clearFileEncodingInspection(uri);
       }

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-15
+
+### Fixed
+- Set a folder encoding from the virtual side of an Agents Window comparison using the paired working file or Git version. Virtual snapshots themselves remain unchanged.
+- Refresh loaded, unedited files covered by the folder rule in the current diff view without rewriting files or switching tabs.
+- Keep child folder settings ahead of parent defaults when registering folder rules.
+
 ## [0.3.2] - 2026-12-15
 
 ### Fixed

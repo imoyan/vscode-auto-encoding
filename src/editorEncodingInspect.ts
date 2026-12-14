@@ -1,3 +1,4 @@
+import { localChoice, localTarget, previewLocalSnapshot } from "./editorEncodingLocalSnapshot.js";
 import { openSnapshot, snapshotChoice, snapshotPlan } from "./editorEncodingSnapshot.js";
 import * as path from "node:path";
 import * as vscode from "vscode";
@@ -323,13 +324,16 @@ export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison):
     return;
   }
   const snapshot = snapshotPlan(document.uri, comparison);
+  const local = localTarget(document, comparison);
   const sides = comparison ? [comparison.original, comparison.modified] : [document.uri];
   if (!sides.some((uri) => isReopenableScheme(uri.scheme))) {
-    if (snapshot) {
-      const choice = await vscode.window.showQuickPick([snapshotChoice(snapshot)], {
-        title: t("Agent Snapshot Encoding"),
-      });
-      if (choice) await openSnapshot(snapshot);
+    if (snapshot || local) {
+      const choices = [];
+      if (snapshot) choices.push({ action: "snapshot", ...snapshotChoice(snapshot) });
+      if (local) choices.push(localChoice());
+      const choice = await vscode.window.showQuickPick(choices, { title: t("Agent Snapshot Encoding") });
+      if (choice?.action === "localSnapshot" && local) await previewLocalSnapshot(local);
+      if (choice?.action === "snapshot" && snapshot) await openSnapshot(snapshot);
       return;
     }
     void vscode.window.showInformationMessage(
@@ -338,9 +342,10 @@ export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison):
     return;
   }
   const { selected, match, resolutions, fileUri, iso2022JpConvertUri } =
-    await pickInspectionAction(document, comparison, effectiveMultiDiffs, snapshot);
+    await pickInspectionAction(document, comparison, effectiveMultiDiffs, { snapshot, local: !!local });
   if (!selected) return;
 
+  if (selected.action === "localSnapshot" && local) return previewLocalSnapshot(local);
   if (selected.action === "snapshot" && snapshot) return openSnapshot(snapshot);
   if (selected.action === "switchComparison" && comparison) {
     return switchComparison(comparison, effectiveMultiDiffs);

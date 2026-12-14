@@ -4,7 +4,7 @@ import * as vscode from "vscode";
 import { release } from "node:os";
 import { expectedErrors, decorationProviders } from "./hostDriver.js";
 import { ConfigurationLimitError, MAX_SETTING_ENTRIES } from "../../src/boundedGlob.js";
-import { verifyAgentSnapshot } from "./agentSnapshot.js";
+import { verifyAgentSnapshot, verifyLocalSnapshot } from "./agentSnapshot.js";
 import { verifyConversion } from "./conversion.js";
 import { verifyEncodingRules } from "./encodingRules.js";
 import { type GitExtension, verifyGitComparisons } from "./gitComparisons.js";
@@ -68,6 +68,7 @@ export async function run(): Promise<void> {
   await verifyGitComparisons(tracked, hostGit);
   await verifyEncodingRules(plain, plainConfig);
   await verifyAgentSnapshot(tracked, hostGit.git.path);
+  await verifyLocalSnapshot(plain);
   await fsWritePassed();
 }
 

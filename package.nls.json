@@ -1,4 +1,5 @@
 {
+  "config.rememberSnapshotBytes.description": "Keep inspected local file versions that decode with replacement characters in UTF-8 in memory for snapshot comparisons in trusted workspaces. Up to 30 minutes, 32 versions and 16 MiB total. Disable to clear.",
   "displayName": "Auto Encoding",
   "description": "Automatically reopen files and Git diffs in the right encoding without mojibake, manage per-folder encoding rules, and safely convert encodings and line endings in one step.",
   "capabilities.virtualWorkspaces.description": "Operates on local file workspaces for bounded, safe file reads.",

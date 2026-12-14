@@ -1,3 +1,4 @@
+import { clearSnapshotHistory } from "./editorEncodingHistory.js";
 import * as vscode from "vscode";
 import { SerialTaskQueue } from "./coalescingTask.js";
 import { ConversionManager } from "./conversion.js";
@@ -34,6 +35,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const files = vscode.workspace.createFileSystemWatcher("**/*");
   context.subscriptions.push(
+    { dispose: clearSnapshotHistory },
     files,
     files.onDidChange((uri) => coordinator.markFilesChanged(uri)),
     files.onDidCreate((uri) => coordinator.markFilesChanged(uri)),
@@ -97,6 +99,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onWillSaveTextDocument((event) => handleWillSaveWarning(event.document)),
     vscode.workspace.onDidSaveTextDocument((document) => coordinator.handleDocumentSaved(document)),
     vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("autoEncoding.rememberSnapshotBytes")) clearSnapshotHistory();
       if (
         event.affectsConfiguration(CONFIGURATION_SECTION) ||
         event.affectsConfiguration("files.encoding")
@@ -106,6 +109,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      clearSnapshotHistory();
       decorationProvider.refresh();
       coordinator.resetForEnvironmentChange(false);
     }),

@@ -1,3 +1,4 @@
+import { rememberSnapshot } from "./editorEncodingHistory.js";
 import * as vscode from "vscode";
 import { rankDecodedCandidates } from "./candidatePreview.js";
 import { classifyEncoding, isAsciiCompatibleEncoding } from "./scanCore.js";
@@ -167,6 +168,9 @@ export async function inspectUriBytes(
         ? await evaluateLikelyCandidates(read.bytes, classification.candidates)
         : {};
     if (checkInvalid() || (read.stillCurrent && !(await read.stillCurrent()))) return undefined;
+    if (classification.kind !== "skip" && uri.scheme === "file" && findDocument(uri)?.isDirty === false) {
+      rememberSnapshot(uri, read.bytes);
+    }
     const inspection: InspectedBytes = {
       classification,
       empty: read.bytes.byteLength === 0,

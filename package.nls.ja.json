@@ -1,4 +1,5 @@
 {
+  "config.rememberSnapshotBytes.description": "信頼済みのワークスペースで、UTF-8 として読むと置換文字を含む検査済みのローカルファイルを比較用にメモリに保持します。最長30分、最大32件、合計16 MiBまで。無効にすると消去します。",
   "displayName": "Auto Encoding（文字コード自動判定・変換）",
   "description": "通常ファイルもGit比較も文字化けせず自動で開き直し、フォルダーごとの文字コード設定やファイル・フォルダーの変換を1画面で安全に行います。",
   "capabilities.virtualWorkspaces.description": "安全な上限付き読み込みのため、ローカルファイルのワークスペースで動作します。",

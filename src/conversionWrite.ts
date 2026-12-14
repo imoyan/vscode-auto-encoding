@@ -21,7 +21,7 @@ import {
 } from "./conversionResources.js";
 import { encodingInfo } from "./rules.js";
 import { PinnedLocalFile } from "./pinnedLocalFile.js";
-import type { ConversionCounts } from "./conversionNotifications.js";
+import type { ConversionCounts, RecoveryNotice } from "./conversionNotifications.js";
 
 interface WriteSession {
   readonly state: vscode.Memento;
@@ -97,7 +97,7 @@ async function writeCandidate(
   index: number,
   targetLineEnding: "lf" | "crlf" | undefined,
   onFileTouched: (uri: vscode.Uri) => void,
-): Promise<keyof ConversionCounts | "recoveryRequired"> {
+): Promise<keyof ConversionCounts | RecoveryNotice> {
   if (isDirty(candidate.uri, candidate.writeUri)) return "skippedDirty";
   let file: PinnedLocalFile | undefined;
   try {
@@ -142,7 +142,7 @@ async function writeCandidate(
     return "converted";
   } catch (error) {
     return error instanceof ConversionTargetWriteError && error.recoveryFailed
-      ? "recoveryRequired"
+      ? { path: candidate.relativePath, phase: error.phase }
       : "failed";
   } finally {
     await file?.dispose();
@@ -166,7 +166,7 @@ export async function writeConversionBatch(
       backupRegistered = true;
     },
   };
-  const recoveryRequiredPaths: string[] = [];
+  let recovery: RecoveryNotice | undefined;
   const progressTitle =
     targetEncoding === "auto"
       ? t("Converting line endings ({0})", targetLineEnding?.toUpperCase() ?? "")
@@ -190,9 +190,9 @@ export async function writeConversionBatch(
           message: `${index + 1}/${candidates.length} ${candidate.relativePath}`,
         });
         const result = await writeCandidate(session, candidate, index, targetLineEnding, onFileTouched);
-        if (result === "recoveryRequired") {
-          recoveryRequiredPaths.push(candidate.relativePath);
-          counts.failed++;
+        if (typeof result !== "string") {
+          recovery = result;
+          if (result.phase === "write") counts.failed++;
           break;
         }
         counts[result]++;
@@ -200,5 +200,5 @@ export async function writeConversionBatch(
       return counts;
     },
   );
-  return { counts, recoveryRequiredPaths, backupRegistered };
+  return { counts, recovery, backupRegistered };
 }

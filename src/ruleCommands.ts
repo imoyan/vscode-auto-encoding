@@ -57,17 +57,12 @@ export async function configureFolder(
   }
 }
 
-interface RuleChoice extends vscode.QuickPickItem {
-  readonly action: "set" | "remove";
-  readonly encoding?: string;
-}
+type RuleChoice = vscode.QuickPickItem & (
+  | { readonly action: "set"; readonly encoding: string }
+  | { readonly action: "remove" }
+);
 
-async function configureTarget(
-  suppliedUri: vscode.Uri | undefined,
-  decorationProvider: EncodingDecorationProvider,
-  settingsQueue: SerialTaskQueue,
-  fileOnly = false,
-): Promise<boolean> {
+async function resolveRuleTarget(suppliedUri: vscode.Uri | undefined, fileOnly: boolean) {
   let uri = suppliedUri;
   if (!uri) {
     const selected = await vscode.window.showOpenDialog({
@@ -80,7 +75,7 @@ async function configureTarget(
     uri = selected?.[0];
   }
   if (!uri) {
-    return false;
+    return undefined;
   }
 
   if (fileOnly && uri.scheme !== "git") {
@@ -88,14 +83,14 @@ async function configureTarget(
       if ((await vscode.workspace.fs.stat(uri)).type !== vscode.FileType.File) throw new Error();
     } catch {
       void vscode.window.showErrorMessage(t("Please select a regular file."));
-      return false;
+      return undefined;
     }
   }
   const targetUri = fileUriForResource(uri);
   const folder = vscode.workspace.getWorkspaceFolder(targetUri);
   if (!folder) {
     void vscode.window.showErrorMessage(t("Please select a folder inside an open workspace."));
-    return false;
+    return undefined;
   }
   const relativePath = path.relative(folder.uri.fsPath, targetUri.fsPath);
   const normalizedRelativePath = relativePathFor(targetUri, folder);
@@ -105,17 +100,31 @@ async function configureTarget(
     path.isAbsolute(relativePath)
   ) {
     void vscode.window.showErrorMessage(t("Cannot configure a folder outside the workspace."));
-    return false;
+    return undefined;
   }
   if (fileOnly && normalizedRelativePath.length === 0) {
     void vscode.window.showErrorMessage(t("Please select a regular file."));
-    return false;
+    return undefined;
   }
 
-  const existingRules = getRules(folder);
-  const registered = fileOnly
-    ? findFileRegistration(existingRules, normalizedRelativePath)
-    : findFolderRegistration(existingRules, normalizedRelativePath);
+  return {
+    uri,
+    targetUri,
+    folder,
+    fileOnly,
+    displayName: relativePath || folder.name,
+    pattern: fileOnly ? patternForFile(relativePath) : patternForFolder(relativePath),
+    normalizedRelativePath,
+    findRegistration: fileOnly ? findFileRegistration : findFolderRegistration,
+  };
+}
+
+type RuleTarget = NonNullable<Awaited<ReturnType<typeof resolveRuleTarget>>>;
+
+async function pickRule(target: RuleTarget): Promise<RuleChoice | undefined> {
+  const { folder, fileOnly, uri, targetUri, displayName, normalizedRelativePath, findRegistration } =
+    target;
+  const registered = findRegistration(getRules(folder), normalizedRelativePath);
   const preferred = registered?.encoding ?? detectCurrentEncoding(uri, targetUri, fileOnly);
   const preferredInfo = preferred
     ? ENCODINGS.find((encoding) => encoding.id === preferred)
@@ -148,39 +157,51 @@ async function configureTarget(
     });
   }
 
-  const targetDisplayName = relativePath || folder.name;
-  const choice = await vscode.window.showQuickPick(items, {
+  return vscode.window.showQuickPick(items, {
     title: registered
-      ? t("Encoding for {0} (Rule: {1})", targetDisplayName, encodingInfo(registered.encoding).label)
-      : t("Encoding for {0}", targetDisplayName),
+      ? t("Encoding for {0} (Rule: {1})", displayName, encodingInfo(registered.encoding).label)
+      : t("Encoding for {0}", displayName),
     placeHolder: fileOnly
       ? t("Select the encoding to apply only to this file")
       : t("Select the encoding to use for files under this folder"),
   });
-  if (!choice) {
-    return false;
-  }
+}
 
-  const pattern = fileOnly ? patternForFile(relativePath) : patternForFolder(relativePath);
+async function saveRuleChoice(target: RuleTarget, choice: RuleChoice): Promise<void> {
+  const { folder, normalizedRelativePath, pattern, findRegistration } = target;
+  const rules = [...getRules(folder, true)];
+  const existing = findRegistration(rules, normalizedRelativePath);
   if (choice.action === "remove") {
-    await settingsQueue.run(async () => {
-      const currentRules = getRules(folder, true);
-      const nextRules = [...currentRules];
-      const existingRule = fileOnly
-        ? findFileRegistration(currentRules, normalizedRelativePath)
-        : findFolderRegistration(currentRules, normalizedRelativePath);
-      const existingIndex = existingRule ? nextRules.indexOf(existingRule) : -1;
-      if (existingIndex >= 0) {
-        nextRules.splice(existingIndex, 1);
-        sanitizeRules(nextRules);
-        await configurationFor(folder.uri).update(
-          RULES_SETTING,
-          nextRules,
-          vscode.ConfigurationTarget.WorkspaceFolder,
-        );
-      }
-    });
-    decorationProvider.refresh();
+    if (!existing) return;
+    rules.splice(rules.indexOf(existing), 1);
+  } else if (existing) {
+    rules[rules.indexOf(existing)] = { ...existing, encoding: choice.encoding };
+  } else {
+    rules.unshift({ pattern, encoding: choice.encoding });
+  }
+  sanitizeRules(rules);
+  await configurationFor(folder.uri).update(
+    RULES_SETTING,
+    rules,
+    vscode.ConfigurationTarget.WorkspaceFolder,
+  );
+}
+
+async function configureTarget(
+  suppliedUri: vscode.Uri | undefined,
+  decorationProvider: EncodingDecorationProvider,
+  settingsQueue: SerialTaskQueue,
+  fileOnly = false,
+): Promise<boolean> {
+  const target = await resolveRuleTarget(suppliedUri, fileOnly);
+  if (!target) return false;
+  const choice = await pickRule(target);
+  if (!choice || (choice.action === "set" && !choice.encoding)) return false;
+
+  await settingsQueue.run(() => saveRuleChoice(target, choice));
+  decorationProvider.refresh();
+  const targetDisplayName = target.displayName;
+  if (choice.action === "remove") {
     void vscode.window.showInformationMessage(
       fileOnly
         ? t("Removed encoding rule for {0}.", targetDisplayName)
@@ -188,29 +209,6 @@ async function configureTarget(
     );
     return true;
   }
-
-  const selectedEncoding = choice.encoding;
-  if (!selectedEncoding) {
-    return false;
-  }
-  await settingsQueue.run(async () => {
-    const currentRules = getRules(folder, true);
-    const nextRules = [...currentRules];
-    const existingRule = fileOnly
-      ? findFileRegistration(currentRules, normalizedRelativePath)
-      : findFolderRegistration(currentRules, normalizedRelativePath);
-    const existing = existingRule ? nextRules.indexOf(existingRule) : -1;
-    const currentEntry = existing >= 0 ? nextRules[existing] : undefined;
-    if (!currentEntry) nextRules.unshift({ pattern, encoding: selectedEncoding });
-    else nextRules[existing] = { ...currentEntry, encoding: selectedEncoding };
-    sanitizeRules(nextRules);
-    await configurationFor(folder.uri).update(
-      RULES_SETTING,
-      nextRules,
-      vscode.ConfigurationTarget.WorkspaceFolder,
-    );
-  });
-  decorationProvider.refresh();
   void vscode.window.showInformationMessage(
     fileOnly
       ? t("Registered {0} as {1}.", targetDisplayName, choice.label)

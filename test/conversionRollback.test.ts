@@ -187,6 +187,11 @@ test("failure clearing protection after a write stops the batch and leaves it un
   });
 
   assert.equal(await h.command("convertFolder", h.uri("batch")), false);
+  assert.ok(h.messages.some((message) =>
+    message.includes("Converted 1 file(s)") &&
+    message.includes("a.txt was written, but the backup metadata could not be finalized"),
+  ));
+  assert.ok(h.messages.every((message) => !message.includes("failed both writing")));
   assert.equal(await readFile(h.uri("batch/a.txt").fsPath, "utf8"), "\ufeffalpha");
   assert.equal(await readFile(h.uri("batch/b.txt").fsPath, "utf8"), "beta");
   const session = h.state.get(LAST);

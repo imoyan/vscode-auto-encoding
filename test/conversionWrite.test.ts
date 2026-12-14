@@ -256,7 +256,7 @@ test("reports when immediate target recovery also fails", async () => {
       cleanupBackup: async () => undefined,
     }),
     (error) =>
-      error instanceof ConversionTargetWriteError && error.recoveryFailed,
+      error instanceof ConversionTargetWriteError && error.recoveryFailed && error.phase === "write",
   );
 });
 

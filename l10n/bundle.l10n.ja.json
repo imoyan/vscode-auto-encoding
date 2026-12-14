@@ -6,6 +6,7 @@
   "The previous conversion may not have completed. Backup: {0}": "前回の変換が完了していない可能性があります。退避データ: {0}",
   "Undo": "元に戻す",
   "Try Restoring from Backup": "バックアップから復元を試す",
+  "{0} was written, but the backup metadata could not be finalized. Check the file before retrying. Backup: {1}": "{0} への書き込みは完了しましたが、バックアップ管理情報の更新に失敗しました。再試行する前にファイルを確認してください。バックアップの保存先は {1} です。",
   "{0} failed both writing and immediate recovery. Backup data is preserved at {1}.": "{0} は書き込みと即時復元の両方に失敗しました。退避データは {1} に保持しています。",
   "Conversion failed. Changed: {0}, Unsaved: {1}, Failed: {2}. Could not save backup metadata.": "変換できませんでした。変更済み {0}、未保存 {1}、失敗 {2}。退避データの管理情報を保存できませんでした。",
   "Undo will target the previous conversion. Previous backup is preserved at {0}.": "「元に戻す」は前回の変換を対象にします。前回の退避データは {0} に保持しています。",

@@ -51,24 +51,75 @@ interface DocumentEvaluation {
   readonly preloadedUtf8?: InspectedBytes;
 }
 
+type ByteEvaluation = Omit<FileEncodingInspection, "match" | "ruleConfirmed">;
+
+function matchedEncoding(
+  inspected: InspectedBytes,
+  documentEncoding: string,
+  basis: EncodingBasis | undefined,
+): ByteEvaluation {
+  const replacement = replacementCountIfMatched(inspected, documentEncoding);
+  return {
+    documentEncoding,
+    status: "ok",
+    detectedEncoding: inspected.classification.kind === "ascii" ? undefined : documentEncoding,
+    basis,
+    initialHadReplacementCharacter: replacement.has,
+    initialReplacementCharacterCount: replacement.count,
+  };
+}
+
+async function evaluateDetectedEncoding(
+  evaluation: DocumentEvaluation,
+  inspected: InspectedBytes,
+  detected: string,
+  isManual: boolean,
+): Promise<ByteEvaluation | undefined> {
+  const { document, docEncoding, key, isInvalid } = evaluation;
+  if (docEncoding === detected) {
+    const defaultEncoding = effectiveDefaultFilesEncoding(document);
+    let basis: EncodingBasis | undefined;
+    if (isManual) basis = "openFile";
+    else if (
+      autoDetectedUris.get(key)?.toLowerCase() === docEncoding ||
+      !sameEncoding(docEncoding, defaultEncoding)
+    ) {
+      basis = "detected";
+    }
+    return matchedEncoding(inspected, docEncoding, basis);
+  }
+  if (detected === "utf8" && isLegacyMultibyteEncoding(docEncoding)) {
+    const current = await inspectUriBytes(document.uri, docEncoding, isInvalid);
+    if (isInvalid()) return undefined;
+    if (
+      current?.classification.kind === "ambiguous" &&
+      current.classification.candidates?.some((c) => c.toLowerCase() === docEncoding)
+    ) {
+      const basis = !isManual && autoDetectedUris.get(key)?.toLowerCase() === docEncoding
+        ? "detected"
+        : "openFile";
+      return matchedEncoding(current, docEncoding, basis);
+    }
+  }
+  return {
+    documentEncoding: docEncoding,
+    status: "detectedMismatch",
+    detectedEncoding: detected,
+    initialHadReplacementCharacter: false,
+    initialReplacementCharacterCount: 0,
+  };
+}
+
 async function evaluateDocumentBytes(
   evaluation: DocumentEvaluation,
-): Promise<Omit<FileEncodingInspection, "match" | "ruleConfirmed"> | undefined> {
+): Promise<ByteEvaluation | undefined> {
   const { document, docEncoding, key, isInvalid, preloadedUtf8 } = evaluation;
   const isManual = manualSides.has(key);
   if (isManual && docEncoding !== "utf8") {
     const current = await inspectUriBytes(document.uri, docEncoding, isInvalid);
     if (isInvalid() || !current || current.classification.kind === "skip") return undefined;
     if (acceptsOpenEncoding(current, docEncoding)) {
-      const replacement = replacementCountIfMatched(current, docEncoding);
-      return {
-        documentEncoding: docEncoding,
-        status: "ok",
-        detectedEncoding: current.classification.kind === "ascii" ? undefined : docEncoding,
-        basis: "openFile",
-        initialHadReplacementCharacter: replacement.has,
-        initialReplacementCharacterCount: replacement.count,
-      };
+      return matchedEncoding(current, docEncoding, "openFile");
     }
   }
 
@@ -101,67 +152,19 @@ async function evaluateDocumentBytes(
     (classification.kind === "match" || classification.kind === "mismatch") &&
     classification.detectedEncoding
   ) {
-    const detected = classification.detectedEncoding.toLowerCase();
-    if (docEncoding === detected) {
-      const replacement = replacementCountIfMatched(inspected, detected);
-      const defaultEncoding = effectiveDefaultFilesEncoding(document);
-      let basis: EncodingBasis | undefined;
-      if (isManual) basis = "openFile";
-      else if (
-        autoDetectedUris.get(key)?.toLowerCase() === docEncoding ||
-        !sameEncoding(docEncoding, defaultEncoding)
-      ) {
-        basis = "detected";
-      }
-      return {
-        documentEncoding: docEncoding,
-        status: "ok",
-        detectedEncoding: detected,
-        basis,
-        initialHadReplacementCharacter: replacement.has,
-        initialReplacementCharacterCount: replacement.count,
-      };
-    }
-    if (detected === "utf8" && isLegacyMultibyteEncoding(docEncoding)) {
-      const current = await inspectUriBytes(document.uri, docEncoding, isInvalid);
-      if (isInvalid()) return undefined;
-      if (
-        current?.classification.kind === "ambiguous" &&
-        current.classification.candidates?.some((c) => c.toLowerCase() === docEncoding)
-      ) {
-        const replacement = replacementCountIfMatched(current, docEncoding);
-        return {
-          documentEncoding: docEncoding,
-          status: "ok",
-          detectedEncoding: docEncoding,
-          basis: !isManual && autoDetectedUris.get(key)?.toLowerCase() === docEncoding
-            ? "detected"
-            : "openFile",
-          initialHadReplacementCharacter: replacement.has,
-          initialReplacementCharacterCount: replacement.count,
-        };
-      }
-    }
-    return {
-      documentEncoding: docEncoding,
-      status: "detectedMismatch",
-      detectedEncoding: detected,
-      initialHadReplacementCharacter: false,
-      initialReplacementCharacterCount: 0,
-    };
+    return evaluateDetectedEncoding(
+      evaluation,
+      inspected,
+      classification.detectedEncoding.toLowerCase(),
+      isManual,
+    );
   }
 
   if (classification.kind === "ambiguous" && classification.candidates?.length) {
     if (classification.candidates.some((candidate) => candidate.toLowerCase() === docEncoding)) {
-      const replacement = replacementCountIfMatched(inspected, docEncoding);
       return {
-        documentEncoding: docEncoding,
-        status: "ok",
-        detectedEncoding: docEncoding,
+        ...matchedEncoding(inspected, docEncoding, storedOpenEncodingBasis(key, docEncoding)),
         candidates: classification.candidates,
-        basis: storedOpenEncodingBasis(key, docEncoding),
-        initialHadReplacementCharacter: replacement.has,
-        initialReplacementCharacterCount: replacement.count,
       };
     }
     return {
@@ -184,15 +187,7 @@ async function evaluateDocumentBytes(
       (current?.classification.kind === "ambiguous" &&
         current.classification.candidates?.some((candidate) => candidate.toLowerCase() === docEncoding))
     ) {
-      const replacement = replacementCountIfMatched(current, docEncoding);
-      return {
-        documentEncoding: docEncoding,
-        status: "ok",
-        detectedEncoding: docEncoding,
-        basis: isManual ? "openFile" : "detected",
-        initialHadReplacementCharacter: replacement.has,
-        initialReplacementCharacterCount: replacement.count,
-      };
+      return matchedEncoding(current, docEncoding, isManual ? "openFile" : "detected");
     }
   }
 
@@ -204,10 +199,79 @@ async function evaluateDocumentBytes(
   };
 }
 
-/**
- * Inspects the saved bytes of a local file against the active editor encoding and rule.
- * Returns any preserved session state while dirty without touching disk.
- */
+async function inspectConfirmedRule(
+  evaluation: DocumentEvaluation,
+  inspected: InspectedBytes,
+  match: RuleMatch,
+): Promise<FileEncodingInspection | undefined> {
+  const { document, docEncoding, key, isInvalid } = evaluation;
+  const expectedRuleEncoding = match.rule.encoding.toLowerCase();
+  const { classification, empty } = inspected;
+  if (docEncoding === expectedRuleEncoding) {
+    const replacement = replacementCountIfMatched(inspected, expectedRuleEncoding);
+    return storeFileInspection(key, {
+      documentEncoding: docEncoding,
+      match,
+      ruleConfirmed: true,
+      status: "ok",
+      basis: "rule",
+      initialHadReplacementCharacter: replacement.has,
+      initialReplacementCharacterCount: replacement.count,
+    });
+  }
+  let docCompatible =
+    (classification.kind === "ascii" && compatibleWithAscii(docEncoding, empty)) ||
+    (classification.kind === "ambiguous" &&
+      classification.candidates?.some((c) => c.toLowerCase() === docEncoding) === true);
+  if (!docCompatible && manualSides.has(key) && docEncoding !== "utf8") {
+    const current = await inspectUriBytes(document.uri, docEncoding, isInvalid);
+    if (isInvalid()) return inspectedFileDocuments.get(key);
+    docCompatible = current !== undefined && acceptsOpenEncoding(current, docEncoding);
+  }
+  if (docCompatible) {
+    return storeFileInspection(key, {
+      documentEncoding: docEncoding,
+      match,
+      ruleConfirmed: true,
+      status: "ok",
+      basis: manualSides.has(key) ? "openFile" : "rule",
+      initialHadReplacementCharacter: false,
+      initialReplacementCharacterCount: 0,
+    });
+  }
+  return storeFileInspection(key, {
+    documentEncoding: docEncoding,
+    match,
+    ruleConfirmed: true,
+    status: "detectedMismatch",
+    detectedEncoding: expectedRuleEncoding,
+    initialHadReplacementCharacter: false,
+    initialReplacementCharacterCount: 0,
+  });
+}
+
+function ruleMismatch(
+  docEncoding: string,
+  match: RuleMatch,
+  inspected: InspectedBytes,
+): FileEncodingInspection {
+  const { classification } = inspected;
+  const common = {
+    documentEncoding: docEncoding,
+    match,
+    ruleConfirmed: false,
+    initialHadReplacementCharacter: false,
+    initialReplacementCharacterCount: 0,
+  };
+  if (classification.kind === "mismatch" && classification.detectedEncoding) {
+    return { ...common, status: "detectedMismatch", detectedEncoding: classification.detectedEncoding };
+  }
+  if (classification.kind === "ambiguous" && classification.candidates?.length) {
+    return { ...common, status: "candidateMismatch", candidates: classification.candidates };
+  }
+  return { ...common, status: "decodeLoss" };
+}
+
 export async function inspectFileDocument(
   document: vscode.TextDocument,
 ): Promise<FileEncodingInspection | undefined> {
@@ -263,7 +327,7 @@ export async function inspectFileDocument(
       inspectedFileDocuments.delete(key);
       return undefined;
     }
-    const { classification, empty } = inspected;
+    const { classification } = inspected;
 
     const ambiguousIncludesRule =
       classification.kind === "ambiguous" &&
@@ -272,47 +336,7 @@ export async function inspectFileDocument(
       confirmsRule(inspected, expectedRuleEncoding) ||
       (docEncoding === expectedRuleEncoding && ambiguousIncludesRule)
     ) {
-      if (docEncoding === expectedRuleEncoding) {
-        const replacement = replacementCountIfMatched(inspected, expectedRuleEncoding);
-        return storeFileInspection(key, {
-          documentEncoding: docEncoding,
-          match,
-          ruleConfirmed: true,
-          status: "ok",
-          basis: "rule",
-          initialHadReplacementCharacter: replacement.has,
-          initialReplacementCharacterCount: replacement.count,
-        });
-      }
-      let docCompatible =
-        (classification.kind === "ascii" && compatibleWithAscii(docEncoding, empty)) ||
-        (classification.kind === "ambiguous" &&
-          classification.candidates?.some((c) => c.toLowerCase() === docEncoding) === true);
-      if (!docCompatible && manualSides.has(key) && docEncoding !== "utf8") {
-        const current = await inspectUriBytes(document.uri, docEncoding, isInvalid);
-        if (isInvalid()) return inspectedFileDocuments.get(key);
-        docCompatible = current !== undefined && acceptsOpenEncoding(current, docEncoding);
-      }
-      if (docCompatible) {
-        return storeFileInspection(key, {
-          documentEncoding: docEncoding,
-          match,
-          ruleConfirmed: true,
-          status: "ok",
-          basis: manualSides.has(key) ? "openFile" : "rule",
-          initialHadReplacementCharacter: false,
-          initialReplacementCharacterCount: 0,
-        });
-      }
-      return storeFileInspection(key, {
-        documentEncoding: docEncoding,
-        match,
-        ruleConfirmed: true,
-        status: "detectedMismatch",
-        detectedEncoding: expectedRuleEncoding,
-        initialHadReplacementCharacter: false,
-        initialReplacementCharacterCount: 0,
-      });
+      return await inspectConfirmedRule({ document, docEncoding, key, isInvalid }, inspected, match);
     }
 
     if (docEncoding !== expectedRuleEncoding) {
@@ -320,36 +344,7 @@ export async function inspectFileDocument(
       return await inspectWithoutConfirmedRule(preloadedUtf8);
     }
 
-    if (classification.kind === "mismatch" && classification.detectedEncoding) {
-      return storeFileInspection(key, {
-        documentEncoding: docEncoding,
-        match,
-        ruleConfirmed: false,
-        status: "detectedMismatch",
-        detectedEncoding: classification.detectedEncoding,
-        initialHadReplacementCharacter: false,
-        initialReplacementCharacterCount: 0,
-      });
-    }
-    if (classification.kind === "ambiguous" && classification.candidates?.length) {
-      return storeFileInspection(key, {
-        documentEncoding: docEncoding,
-        match,
-        ruleConfirmed: false,
-        status: "candidateMismatch",
-        candidates: classification.candidates,
-        initialHadReplacementCharacter: false,
-        initialReplacementCharacterCount: 0,
-      });
-    }
-    return storeFileInspection(key, {
-      documentEncoding: docEncoding,
-      match,
-      ruleConfirmed: false,
-      status: "decodeLoss",
-      initialHadReplacementCharacter: false,
-      initialReplacementCharacterCount: 0,
-    });
+    return storeFileInspection(key, ruleMismatch(docEncoding, match, inspected));
   } finally {
     invalidators.delete(markInvalid);
     if (invalidators.size === 0) activeInspectionInvalidators.delete(key);

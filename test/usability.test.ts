@@ -231,3 +231,26 @@ test("rule registration places the active encoding first and accepts deleted Git
     { pattern: "legacy/deleted.dat", encoding: "shiftjis" },
   ]);
 });
+
+test("rule changes preserve sibling rules added while the picker is open", async (t) => {
+  const h = await harness(t, { "one.txt": "one", "two.txt": "two" });
+  const sibling = { pattern: "two.txt", encoding: "shiftjis" };
+  h.picks.push((items: Record<string, unknown>[]) => {
+    h.config.set("rules", [sibling]);
+    return items.find((item) => item.encoding === "utf8bom");
+  });
+  assert.equal(await h.command("configureFile", h.uri("one.txt")), true);
+  assert.equal(h.badge("one.txt")?.badge, "UB");
+  assert.equal(h.badge("two.txt")?.badge, "SJ");
+
+  h.picks.push((items: Record<string, unknown>[]) => {
+    h.config.set("rules", [
+      { ...sibling, encoding: "eucjp" },
+      { pattern: "one.txt", encoding: "utf8bom" },
+    ]);
+    return items.find((item) => item.action === "remove");
+  });
+  assert.equal(await h.command("configureFile", h.uri("one.txt")), true);
+  assert.equal(h.badge("one.txt"), undefined);
+  assert.equal(h.badge("two.txt")?.badge, "EJ");
+});

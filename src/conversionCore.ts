@@ -79,6 +79,7 @@ export class ConversionTargetWriteError extends Error {
   public constructor(
     cause: unknown,
     public readonly recoveryFailed: boolean,
+    public readonly phase: "write" | "metadata",
   ) {
     super(
       cause instanceof Error ? cause.message : String(cause),
@@ -144,6 +145,7 @@ export async function writeConversionIfCurrent(
     throw error;
   }
   let targetWriteAttempted = false;
+  let phase: ConversionTargetWriteError["phase"] = "write";
   try {
     await steps.markTargetStarted?.();
     if (!(await steps.isCurrent())) {
@@ -158,6 +160,7 @@ export async function writeConversionIfCurrent(
       await steps.cleanupBackup();
       return false;
     }
+    phase = "metadata";
     await steps.markTargetCompleted?.();
   } catch (error) {
     if (!targetWriteAttempted) {
@@ -172,7 +175,7 @@ export async function writeConversionIfCurrent(
     } catch {
       recoveryFailed = true;
     }
-    throw new ConversionTargetWriteError(error, recoveryFailed);
+    throw new ConversionTargetWriteError(error, recoveryFailed, phase);
   }
   return true;
 }

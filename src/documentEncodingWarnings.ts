@@ -147,148 +147,165 @@ export class DocumentEncodingWarnings {
     const warningKey = `${currentDoc.encoding.toLowerCase()}:${afterMatch?.rule.encoding.toLowerCase() ?? ""}:${afterInspection.ruleConfirmed ?? ""}:${afterInspection.status}:${afterInspection.detectedEncoding?.toLowerCase() ?? ""}:${afterInspection.candidates?.join(",") ?? ""}`;
     if (!this.reserve(key, warningKey)) return undefined;
 
-    const filename = documentBasename(currentDoc);
-    const currentLabel = encodingInfo(currentDoc.encoding).label;
-    const ruleMismatchedOnNotice = !!afterMatch && !isDocumentEncodingMatch(currentDoc, afterMatch);
-    const expectedRuleLabel = afterMatch ? encodingInfo(afterMatch.rule.encoding).label : undefined;
+    if (afterInspection.status === "candidateMismatch") return undefined;
+    const detectedEncoding = afterInspection.status === "detectedMismatch"
+      ? afterInspection.detectedEncoding
+      : undefined;
+    if (detectedEncoding?.toLowerCase() === ISO2022JP_ENCODING) {
+      const message = t(
+        "{0} is {1}. VS Code does not open this encoding natively; you can convert and save it as UTF-8, Shift JIS, etc.",
+        documentBasename(currentDoc),
+        encodingInfo(detectedEncoding).label,
+      );
+      return this.offerAction(message, t("Convert to UTF-8, etc. and Save"), async () => {
+        const target = findDocument(currentDoc.uri) ?? currentDoc;
+        if (!target.isClosed) await vscode.commands.executeCommand("autoEncoding.convertFile", target.uri);
+      });
+    }
 
-    if (afterInspection.status === "detectedMismatch" && afterInspection.detectedEncoding) {
-      const detectedEncoding = afterInspection.detectedEncoding;
-      const detectedLabel = encodingInfo(detectedEncoding).label;
-      if (detectedEncoding.toLowerCase() === ISO2022JP_ENCODING) {
-        const convertAction = t("Convert to UTF-8, etc. and Save");
-        const message = t(
-          "{0} is {1}. VS Code does not open this encoding natively; you can convert and save it as UTF-8, Shift JIS, etc.",
-          filename,
-          detectedLabel,
-        );
-        const notice = vscode.window.showWarningMessage(message, convertAction);
-        return async () => {
-          if ((await notice) !== convertAction) return;
-          const targetDoc = findDocument(currentDoc.uri) ?? currentDoc;
-          if (targetDoc.isClosed) return;
-          await vscode.commands.executeCommand("autoEncoding.convertFile", targetDoc.uri);
-        };
+    const detectedLabel = detectedEncoding ? encodingInfo(detectedEncoding).label : undefined;
+    const message = mismatchMessage(currentDoc, afterMatch, detectedLabel);
+    if (detectedEncoding && detectedLabel) {
+      return this.offerAction(message, t("Reopen as {0}", detectedLabel), () =>
+        this.reopenDetected(currentDoc, detectedEncoding, Boolean(afterMatch)),
+      );
+    }
+    return this.offerAction(message, t("Inspect and Reopen"), () => this.inspectAfterWarning(currentDoc));
+  }
+
+  private offerAction(message: string, action: string, run: () => Promise<void>): () => Promise<void> {
+    const notice = vscode.window.showWarningMessage(message, action);
+    return async () => {
+      if ((await notice) === action) await run();
+    };
+  }
+
+  private async reopenDetected(
+    currentDoc: vscode.TextDocument,
+    detectedEncoding: string,
+    hadRule: boolean,
+  ): Promise<void> {
+    const key = currentDoc.uri.toString();
+    const targetDoc = findDocument(currentDoc.uri) ?? currentDoc;
+    if (targetDoc.isClosed) return;
+    if (targetDoc.isDirty) {
+      await reopenDocumentWithDetectedEncoding(targetDoc, detectedEncoding, hadRule);
+      return;
+    }
+    clearEncodingDetectionCache(targetDoc.uri);
+    clearFileEncodingInspection(targetDoc.uri);
+    const latestMatch = resolveRule(targetDoc.uri);
+    const latestInspection = await inspectFileDocument(targetDoc);
+    const latestDoc = findDocument(currentDoc.uri) ?? targetDoc;
+    if (latestDoc.isClosed) {
+      this.events.clearDocumentDiagnostic(latestDoc.uri);
+      return;
+    }
+    if (
+      !latestInspection ||
+      latestInspection.status !== "detectedMismatch" ||
+      latestInspection.detectedEncoding?.toLowerCase() !== detectedEncoding.toLowerCase()
+    ) {
+      this.warned.delete(key);
+      this.events.updateDocumentState(latestDoc);
+      if (
+        isVisibleDocument(latestDoc) &&
+        (latestInspection?.status !== "ok" ||
+          (latestMatch && !isDocumentEncodingMatch(latestDoc, latestMatch)))
+      ) {
+        void this.events.recheck(latestDoc);
       }
-      const action = t("Reopen as {0}", detectedLabel);
-      const message = afterMatch
-        ? ruleMismatchedOnNotice && expectedRuleLabel !== undefined
-          ? t(
-              "{0} is open as {1} (rule: {2}), but its saved bytes appear to be {3}.",
-              filename,
-              currentLabel,
-              expectedRuleLabel,
-              detectedLabel,
-            )
-          : t(
-              "{0} is open with the configured encoding {1}, but its saved bytes appear to be {2}.",
-              filename,
-              currentLabel,
-              detectedLabel,
-            )
-        : t(
-            "{0} is open as {1}, but its saved bytes appear to be {2}.",
-            filename,
-            currentLabel,
-            detectedLabel,
-          );
-      const notice = vscode.window.showWarningMessage(message, action);
-      return async () => {
-        if ((await notice) !== action) return;
-        const targetDoc = findDocument(currentDoc.uri) ?? currentDoc;
-        if (targetDoc.isClosed) return;
-        if (targetDoc.isDirty) {
-          await reopenDocumentWithDetectedEncoding(targetDoc, detectedEncoding, Boolean(afterMatch));
-          return;
-        }
-        clearEncodingDetectionCache(targetDoc.uri);
-        clearFileEncodingInspection(targetDoc.uri);
-        const latestMatch = resolveRule(targetDoc.uri);
-        const latestInspection = await inspectFileDocument(targetDoc);
-        const latestDoc = findDocument(currentDoc.uri) ?? targetDoc;
-        if (latestDoc.isClosed) {
-          this.events.clearDocumentDiagnostic(latestDoc.uri);
-          return;
-        }
-        if (
-          !latestInspection ||
-          latestInspection.status !== "detectedMismatch" ||
-          latestInspection.detectedEncoding?.toLowerCase() !== detectedEncoding.toLowerCase()
-        ) {
-          this.warned.delete(key);
-          this.events.updateDocumentState(latestDoc);
-          if (
-            isVisibleDocument(latestDoc) &&
-            (latestInspection?.status !== "ok" ||
-              (latestMatch && !isDocumentEncodingMatch(latestDoc, latestMatch)))
-          ) {
-            void this.events.recheck(latestDoc);
-          }
-          return;
-        }
-        const reopened = await reopenDocumentWithDetectedEncoding(
-          latestDoc,
-          detectedEncoding,
-          Boolean(latestMatch),
-        );
-        const updatedDoc = reopened ?? findDocument(currentDoc.uri) ?? latestDoc;
-        if (updatedDoc.isClosed) {
-          this.events.clearDocumentDiagnostic(updatedDoc.uri);
-          return;
-        }
-        this.events.updateDocumentState(updatedDoc);
-      };
+      return;
     }
-
-    if (afterInspection.status === "candidateMismatch") {
-      return undefined;
+    const reopened = await reopenDocumentWithDetectedEncoding(
+      latestDoc,
+      detectedEncoding,
+      Boolean(latestMatch),
+    );
+    const updatedDoc = reopened ?? findDocument(currentDoc.uri) ?? latestDoc;
+    if (updatedDoc.isClosed) {
+      this.events.clearDocumentDiagnostic(updatedDoc.uri);
+      return;
     }
+    this.events.updateDocumentState(updatedDoc);
+  }
 
-    const action = t("Inspect and Reopen");
-    const message = afterMatch
+  private async inspectAfterWarning(currentDoc: vscode.TextDocument): Promise<void> {
+    const key = currentDoc.uri.toString();
+    const targetDoc = findDocument(currentDoc.uri) ?? currentDoc;
+    if (targetDoc.isClosed) return;
+    if (
+      vscode.window.activeTextEditor?.document.uri.toString() !== targetDoc.uri.toString() &&
+      typeof vscode.window.showTextDocument === "function"
+    ) {
+      await vscode.window.showTextDocument(targetDoc, { preserveFocus: false });
+    }
+    const activeDoc = findDocument(currentDoc.uri) ?? targetDoc;
+    if (activeDoc.isClosed) {
+      this.events.clearDocumentDiagnostic(activeDoc.uri);
+      return;
+    }
+    await inspectActiveFile();
+    const updatedDoc = findDocument(currentDoc.uri) ?? activeDoc;
+    if (updatedDoc.isClosed) {
+      this.events.clearDocumentDiagnostic(updatedDoc.uri);
+      return;
+    }
+    if (currentFileInspection(updatedDoc)?.status === "ok") {
+      this.warned.delete(key);
+    }
+    this.events.updateDocumentState(updatedDoc);
+  }
+}
+
+function mismatchMessage(
+  currentDoc: vscode.TextDocument,
+  afterMatch: ReturnType<typeof resolveRule>,
+  detectedLabel: string | undefined,
+): string {
+  const filename = documentBasename(currentDoc);
+  const currentLabel = encodingInfo(currentDoc.encoding).label;
+  const ruleMismatchedOnNotice = !!afterMatch && !isDocumentEncodingMatch(currentDoc, afterMatch);
+  const expectedRuleLabel = afterMatch ? encodingInfo(afterMatch.rule.encoding).label : undefined;
+  if (detectedLabel) {
+    return afterMatch
       ? ruleMismatchedOnNotice && expectedRuleLabel !== undefined
         ? t(
-            "{0} could not be decoded without loss using either the current encoding ({1}) or the configured rule ({2}).",
+            "{0} is open as {1} (rule: {2}), but its saved bytes appear to be {3}.",
             filename,
             currentLabel,
             expectedRuleLabel,
+            detectedLabel,
           )
         : t(
-            "{0} could not be decoded without loss using the configured encoding ({1}).",
+            "{0} is open with the configured encoding {1}, but its saved bytes appear to be {2}.",
             filename,
             currentLabel,
+            detectedLabel,
           )
       : t(
-          "{0} could not be decoded without loss using the current encoding ({1}).",
+          "{0} is open as {1}, but its saved bytes appear to be {2}.",
           filename,
           currentLabel,
+          detectedLabel,
         );
-    const notice = vscode.window.showWarningMessage(message, action);
-    return async () => {
-      if ((await notice) !== action) return;
-      const targetDoc = findDocument(currentDoc.uri) ?? currentDoc;
-      if (targetDoc.isClosed) return;
-      if (
-        vscode.window.activeTextEditor?.document.uri.toString() !== targetDoc.uri.toString() &&
-        typeof vscode.window.showTextDocument === "function"
-      ) {
-        await vscode.window.showTextDocument(targetDoc, { preserveFocus: false });
-      }
-      const activeDoc = findDocument(currentDoc.uri) ?? targetDoc;
-      if (activeDoc.isClosed) {
-        this.events.clearDocumentDiagnostic(activeDoc.uri);
-        return;
-      }
-      await inspectActiveFile();
-      const updatedDoc = findDocument(currentDoc.uri) ?? activeDoc;
-      if (updatedDoc.isClosed) {
-        this.events.clearDocumentDiagnostic(updatedDoc.uri);
-        return;
-      }
-      if (currentFileInspection(updatedDoc)?.status === "ok") {
-        this.warned.delete(key);
-      }
-      this.events.updateDocumentState(updatedDoc);
-    };
   }
+  return afterMatch
+    ? ruleMismatchedOnNotice && expectedRuleLabel !== undefined
+      ? t(
+          "{0} could not be decoded without loss using either the current encoding ({1}) or the configured rule ({2}).",
+          filename,
+          currentLabel,
+          expectedRuleLabel,
+        )
+      : t(
+          "{0} could not be decoded without loss using the configured encoding ({1}).",
+          filename,
+          currentLabel,
+        )
+    : t(
+        "{0} could not be decoded without loss using the current encoding ({1}).",
+        filename,
+        currentLabel,
+      );
 }

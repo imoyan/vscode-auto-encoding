@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
-import { protectedConversionSession } from "./conversionCore.js";
+import { type ConversionTargetWriteError, protectedConversionSession } from "./conversionCore.js";
 import {
   LAST_BACKUP_KEY,
   PROTECTED_BACKUP_KEY,
@@ -17,11 +17,16 @@ export interface ConversionCounts {
   failed: number;
 }
 
+export interface RecoveryNotice {
+  readonly path: string;
+  readonly phase: ConversionTargetWriteError["phase"];
+}
+
 export interface ConversionCompletion {
   readonly message: string;
   readonly backupSession: string;
   readonly converted: boolean;
-  readonly recoveryRequiredPaths: readonly string[];
+  readonly recovery: RecoveryNotice | undefined;
   readonly backupManagementFailed: boolean;
   readonly pointerRollbackFailed: boolean;
 }
@@ -29,7 +34,7 @@ export interface ConversionCompletion {
 export interface ConversionRunResult {
   readonly counts: ConversionCounts;
   readonly backupSession: string;
-  readonly recoveryRequiredPaths: readonly string[];
+  readonly recovery: RecoveryNotice | undefined;
   readonly backupManagementFailed: boolean;
   readonly pointerRollbackFailed: boolean;
 }
@@ -105,25 +110,12 @@ export function notifyConversionResult(
     );
     return false;
   }
-  const action =
-    completion.recoveryRequiredPaths.length > 0
-      ? t("Try Restoring from Backup")
-      : t("Undo");
-  const notification =
-    completion.recoveryRequiredPaths.length > 0
-      ? vscode.window.showWarningMessage(
-          `${completion.message}\n\n` +
-            t(
-              "{0} failed both writing and immediate recovery. Backup data is preserved at {1}.",
-              completion.recoveryRequiredPaths.join(", "),
-              vscode.Uri.parse(completion.backupSession).fsPath,
-            ),
-          { modal: true },
-          action,
-        )
-      : completion.backupManagementFailed
-        ? vscode.window.showWarningMessage(completion.message, action)
-        : vscode.window.showInformationMessage(completion.message, action);
+  const action = completion.recovery ? t("Try Restoring from Backup") : t("Undo");
+  const notification = completion.recovery
+    ? vscode.window.showWarningMessage(completion.message, { modal: true }, action)
+    : completion.backupManagementFailed
+      ? vscode.window.showWarningMessage(completion.message, action)
+      : vscode.window.showInformationMessage(completion.message, action);
   void notification.then(
     (result) => {
       if (result === action) {
@@ -144,7 +136,7 @@ export function describeConversion(
   const counts = conversion.counts;
   if (
     counts.converted === 0 &&
-    conversion.recoveryRequiredPaths.length === 0 &&
+    !conversion.recovery &&
     conversion.pointerRollbackFailed
   ) {
     return {
@@ -160,12 +152,12 @@ export function describeConversion(
           : ""),
       backupSession: conversion.backupSession,
       converted: false,
-      recoveryRequiredPaths: [],
+      recovery: undefined,
       backupManagementFailed: true,
       pointerRollbackFailed: true,
     };
   }
-  if (counts.converted === 0 && conversion.recoveryRequiredPaths.length === 0) {
+  if (counts.converted === 0 && !conversion.recovery) {
     void vscode.window.showWarningMessage(
       t(
         "Conversion failed. Changed: {0}, Unsaved: {1}, Failed: {2}.",
@@ -176,35 +168,51 @@ export function describeConversion(
     );
     return undefined;
   }
+  const written = counts.converted + (conversion.recovery?.phase === "metadata" ? 1 : 0);
   const convertedSummary =
     targetEncoding === "auto" && targetLineEnding
       ? t(
           "Converted line endings to {0} in {1} file(s).",
           targetLineEnding.toUpperCase(),
-          counts.converted,
+          written,
         )
       : targetLineEnding
         ? t(
             "Converted {0} file(s) to {1} ({2}).",
-            counts.converted,
+            written,
             encodingInfo(targetEncoding).label,
             targetLineEnding.toUpperCase(),
           )
         : t(
             "Converted {0} file(s) to {1}.",
-            counts.converted,
+            written,
             encodingInfo(targetEncoding).label,
           );
+  let message = convertedSummary + skippedSummary(counts);
+  if (conversion.backupManagementFailed) {
+    message += ` ${t("Could not save backup metadata. Backup data is preserved; please verify restore target.")}`;
+  }
+  if (conversion.recovery) {
+    const { path, phase } = conversion.recovery;
+    const backup = vscode.Uri.parse(conversion.backupSession).fsPath;
+    const warning = phase === "metadata"
+      ? t(
+          "{0} was written, but the backup metadata could not be finalized. Check the file before retrying. Backup: {1}",
+          path,
+          backup,
+        )
+      : t(
+          "{0} failed both writing and immediate recovery. Backup data is preserved at {1}.",
+          path,
+          backup,
+        );
+    message = `${message}\n\n${warning}`;
+  }
   return {
-    message:
-      convertedSummary +
-      skippedSummary(counts) +
-      (conversion.backupManagementFailed
-        ? ` ${t("Could not save backup metadata. Backup data is preserved; please verify restore target.")}`
-        : ""),
+    message,
     backupSession: conversion.backupSession,
     converted: counts.converted > 0,
-    recoveryRequiredPaths: conversion.recoveryRequiredPaths,
+    recovery: conversion.recovery,
     backupManagementFailed: conversion.backupManagementFailed,
     pointerRollbackFailed: false,
   };

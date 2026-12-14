@@ -6,6 +6,7 @@
   "The previous conversion may not have completed. Backup: {0}": "The previous conversion may not have completed. Backup: {0}",
   "Undo": "Undo",
   "Try Restoring from Backup": "Try Restoring from Backup",
+  "{0} was written, but the backup metadata could not be finalized. Check the file before retrying. Backup: {1}": "{0} was written, but the backup metadata could not be finalized. Check the file before retrying. Backup: {1}",
   "{0} failed both writing and immediate recovery. Backup data is preserved at {1}.": "{0} failed both writing and immediate recovery. Backup data is preserved at {1}.",
   "Conversion failed. Changed: {0}, Unsaved: {1}, Failed: {2}. Could not save backup metadata.": "Conversion failed. Changed: {0}, Unsaved: {1}, Failed: {2}. Could not save backup metadata.",
   "Undo will target the previous conversion. Previous backup is preserved at {0}.": "Undo will target the previous conversion. Previous backup is preserved at {0}.",

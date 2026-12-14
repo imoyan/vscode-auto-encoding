@@ -93,7 +93,7 @@ export class ConversionManager {
     });
     if (!selection) return undefined;
     const conversion = await this.performConversion(selection);
-    if (conversion.counts.converted > 0 || conversion.recoveryRequiredPaths.length > 0) {
+    if (conversion.counts.converted > 0 || conversion.recovery) {
       this.onFilesChanged();
     }
     return describeConversion(conversion, selection, this.pendingPointerRollback?.previousSession);
@@ -209,13 +209,13 @@ export class ConversionManager {
     if (!(await isConversionBackupSession(this.context.globalStorageUri, sessionUri))) {
       throw new Error(t("Could not safely verify the backup location. Conversion was not started."));
     }
-    const { counts, recoveryRequiredPaths, backupRegistered } = await writeConversionBatch(
+    const { counts, recovery, backupRegistered } = await writeConversionBatch(
       state,
       sessionUri,
       selection,
       (uri) => this.onFileTouched(uri),
     );
-    const recoveryRequired = recoveryRequiredPaths.length > 0;
+    const recoveryRequired = recovery !== undefined;
     let backupManagementFailed = false;
     let pointerRollbackFailed = false;
     try {
@@ -250,7 +250,7 @@ export class ConversionManager {
     return {
       counts,
       backupSession: sessionUri.toString(),
-      recoveryRequiredPaths,
+      recovery,
       backupManagementFailed,
       pointerRollbackFailed,
     };

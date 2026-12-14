@@ -1,8 +1,9 @@
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
 import { ISO2022JP_ENCODING, encodingInfo } from "./rules.js";
-import { resolveRule, fileUriForResource } from "./workspaceRules.js";
+import { type RuleMatch, resolveRule, fileUriForResource } from "./workspaceRules.js";
 import {
+  type FileEncodingInspection,
   autoDetectedUris,
   effectiveDefaultFilesEncoding,
   effectiveStatusBarVisibility,
@@ -122,131 +123,126 @@ export function diagnosticFor(document: vscode.TextDocument): vscode.Diagnostic 
   return diagnostic;
 }
 
-/** Updates the Auto Encoding status bar item for the active document or comparison view. */
-export function updateStatus(status: vscode.StatusBarItem, document: vscode.TextDocument): void {
-  status.command = "autoEncoding.inspectActiveFile";
-  const comparison = activeComparison();
-  if (comparison) return showComparisonStatus(status, comparison);
-  if (document.uri.scheme === "git") return showGitStatus(status, document);
+function showUnruledWarning(
+  status: vscode.StatusBarItem,
+  actual: string,
+  inspection: FileEncodingInspection,
+): void {
+  if (inspection.status === "detectedMismatch" && inspection.detectedEncoding) {
+    const detectedLabel = encodingInfo(inspection.detectedEncoding).label;
+    if (inspection.detectedEncoding.toLowerCase() === ISO2022JP_ENCODING) {
+      status.text = `$(warning) ${t("Open: {0} / Detected: {1} (convertible)", actual, detectedLabel)}`;
+      status.tooltip = [
+        t("Saved bytes are {0}, which VS Code cannot open natively.", detectedLabel),
+        t("Click to convert and save as UTF-8, Shift JIS, etc. with a local backup."),
+      ].join("\n");
+    } else {
+      status.text = `$(warning) ${t("Open: {0} / Detected: {1} (no rule)", actual, detectedLabel)}`;
+      status.tooltip = [
+        t("Current encoding ({0}) may differ from saved bytes ({1}).", actual, detectedLabel),
+        t("Click to reopen with the detected encoding (no save) or register a file/folder encoding rule."),
+      ].join("\n");
+    }
+  } else if (inspection.status === "candidateMismatch" && inspection.candidates?.length) {
+    const candidateLabels = inspection.candidates.map((id) => encodingInfo(id).label).join(" / ");
+    status.text = `$(warning) ${t("Open: {0} (candidates · no rule)", actual)}`;
+    status.tooltip = [
+      t(
+        "Current encoding ({0}) does not match saved bytes; multiple candidates ({1}) are possible.",
+        actual,
+        candidateLabels,
+      ),
+      t("Click to reopen from candidates (no save) or register an encoding rule."),
+    ].join("\n");
+  } else {
+    status.text = `$(warning) ${t("Open: {0} (decode loss · no rule)", actual)}`;
+    status.tooltip = [
+      t("Saved bytes could not be decoded without loss using the current encoding ({0}).", actual),
+      t("Click to reopen with another encoding (no save) or register a file/folder encoding rule."),
+    ].join("\n");
+  }
+  status.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
+  status.show();
+}
 
-  const match = resolveRule(document.uri);
-  const inspection = currentFileInspection(document);
-  if (!match) {
-    const fileUri = fileUriForResource(document.uri);
-    if (fileUri.scheme !== "file") {
-      status.hide();
-      return;
-    }
-    const actual = encodingInfo(document.encoding).label;
-    if (inspection && inspection.status !== "ok") {
-      if (inspection.status === "detectedMismatch" && inspection.detectedEncoding) {
-        const detectedLabel = encodingInfo(inspection.detectedEncoding).label;
-        if (inspection.detectedEncoding.toLowerCase() === ISO2022JP_ENCODING) {
-          status.text = `$(warning) ${t("Open: {0} / Detected: {1} (convertible)", actual, detectedLabel)}`;
-          status.tooltip = [
-            t("Saved bytes are {0}, which VS Code cannot open natively.", detectedLabel),
-            t("Click to convert and save as UTF-8, Shift JIS, etc. with a local backup."),
-          ].join("\n");
-        } else {
-          status.text = `$(warning) ${t("Open: {0} / Detected: {1} (no rule)", actual, detectedLabel)}`;
-          status.tooltip = [
-            t("Current encoding ({0}) may differ from saved bytes ({1}).", actual, detectedLabel),
-            t("Click to reopen with the detected encoding (no save) or register a file/folder encoding rule."),
-          ].join("\n");
-        }
-      } else if (inspection.status === "candidateMismatch" && inspection.candidates?.length) {
-        const candidateLabels = inspection.candidates.map((id) => encodingInfo(id).label).join(" / ");
-        status.text = `$(warning) ${t("Open: {0} (candidates · no rule)", actual)}`;
-        status.tooltip = [
-          t(
-            "Current encoding ({0}) does not match saved bytes; multiple candidates ({1}) are possible.",
-            actual,
-            candidateLabels,
-          ),
-          t("Click to reopen from candidates (no save) or register an encoding rule."),
-        ].join("\n");
-      } else {
-        status.text = `$(warning) ${t("Open: {0} (decode loss · no rule)", actual)}`;
-        status.tooltip = [
-          t("Saved bytes could not be decoded without loss using the current encoding ({0}).", actual),
-          t("Click to reopen with another encoding (no save) or register a file/folder encoding rule."),
-        ].join("\n");
-      }
-      status.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
-      status.show();
-      return;
-    }
-    const defaultEncoding = effectiveDefaultFilesEncoding(document);
-    const key = document.uri.toString();
-    const isGuessed =
-      inspection?.status === "ok" && (inspection.basis === "guessed" || guessedUris.has(key));
-    if (isGuessed) {
-      const candidateLabels = (inspection?.candidates ?? [])
-        .map((id) => encodingInfo(id).label)
-        .join(" / ");
-      status.text = `$(symbol-text) ${actual}`;
-      status.backgroundColor = undefined;
-      status.tooltip = [
-        t(
-          "Displaying using the most likely encoding estimated from candidates ({0}) (no rule).",
-          candidateLabels,
-        ),
-        t("Click to reopen from candidates (no save) or register an encoding rule."),
-        t("Registered rules are also preserved in VS Code Git comparisons."),
-      ].join("\n");
-      status.show();
-      return;
-    }
-    if (
-      inspection?.status === "ok" &&
-      inspection.basis === "detected" &&
-      (!sameEncoding(document.encoding, defaultEncoding) || autoDetectedUris.has(key))
-    ) {
-      status.text = `$(symbol-text) ${actual}`;
-      status.backgroundColor = undefined;
-      status.tooltip = [
-        t("Displaying using the encoding auto-detected from bytes (no rule)."),
-        t(
-          "Click to reopen with another encoding (no save), register a file/folder encoding rule, or inspect line endings.",
-        ),
-        t("Registered rules are also preserved in VS Code Git comparisons."),
-      ].join("\n");
-      status.show();
-      return;
-    }
-    const isRelevantDefaultOverride =
-      isManualEncodingOverride(document.uri) || !sameEncoding(document.encoding, defaultEncoding);
-    const visibility = effectiveStatusBarVisibility(document.uri);
-    if (!isRelevantDefaultOverride && visibility === "relevant") {
-      status.backgroundColor = undefined;
-      status.hide();
-      return;
-    }
-    const defaultTooltip = [
-      t("Current: {0}", actual),
-      t("No encoding rule is configured for this file."),
+function showUnruledStatus(
+  status: vscode.StatusBarItem,
+  document: vscode.TextDocument,
+  inspection: FileEncodingInspection | undefined,
+): void {
+  const fileUri = fileUriForResource(document.uri);
+  if (fileUri.scheme !== "file") {
+    status.hide();
+    return;
+  }
+  const actual = encodingInfo(document.encoding).label;
+  if (inspection && inspection.status !== "ok") {
+    return showUnruledWarning(status, actual, inspection);
+  }
+  status.backgroundColor = undefined;
+  status.text = `$(symbol-text) ${actual}`;
+  const defaultEncoding = effectiveDefaultFilesEncoding(document);
+  const key = document.uri.toString();
+  const isGuessed =
+    inspection?.status === "ok" && (inspection.basis === "guessed" || guessedUris.has(key));
+  if (isGuessed) {
+    const candidateLabels = (inspection?.candidates ?? [])
+      .map((id) => encodingInfo(id).label)
+      .join(" / ");
+    status.tooltip = [
+      t(
+        "Displaying using the most likely encoding estimated from candidates ({0}) (no rule).",
+        candidateLabels,
+      ),
+      t("Click to reopen from candidates (no save) or register an encoding rule."),
+      t("Registered rules are also preserved in VS Code Git comparisons."),
+    ].join("\n");
+    status.show();
+    return;
+  }
+  if (
+    inspection?.status === "ok" &&
+    inspection.basis === "detected" &&
+    (!sameEncoding(document.encoding, defaultEncoding) || autoDetectedUris.has(key))
+  ) {
+    status.tooltip = [
+      t("Displaying using the encoding auto-detected from bytes (no rule)."),
       t(
         "Click to reopen with another encoding (no save), register a file/folder encoding rule, or inspect line endings.",
       ),
       t("Registered rules are also preserved in VS Code Git comparisons."),
     ].join("\n");
-    if (!isRelevantDefaultOverride && visibility === "compact") {
-      status.text = "$(symbol-text)";
-      status.backgroundColor = undefined;
-      status.tooltip = defaultTooltip;
-      status.show();
-      return;
-    }
-    status.text = `$(symbol-text) ${actual}`;
-    status.backgroundColor = undefined;
-    status.tooltip = defaultTooltip;
     status.show();
     return;
   }
+  const isRelevantDefaultOverride =
+    isManualEncodingOverride(document.uri) || !sameEncoding(document.encoding, defaultEncoding);
+  const visibility = effectiveStatusBarVisibility(document.uri);
+  if (!isRelevantDefaultOverride && visibility === "relevant") {
+    status.hide();
+    return;
+  }
+  status.tooltip = [
+    t("Current: {0}", actual),
+    t("No encoding rule is configured for this file."),
+    t(
+      "Click to reopen with another encoding (no save), register a file/folder encoding rule, or inspect line endings.",
+    ),
+    t("Registered rules are also preserved in VS Code Git comparisons."),
+  ].join("\n");
+  if (!isRelevantDefaultOverride && visibility === "compact") {
+    status.text = "$(symbol-text)";
+  }
+  status.show();
+}
 
-  const actual = encodingInfo(document.encoding).label;
-  const expected = encodingInfo(match.rule.encoding).label;
-  const matches = isDocumentEncodingMatch(document, match);
+function ruleWarning(
+  match: RuleMatch,
+  inspection: FileEncodingInspection | undefined,
+  matches: boolean,
+  actual: string,
+  expected: string,
+): { text: string; detail: string } | undefined {
   if (
     !matches &&
     inspection?.ruleConfirmed === false &&
@@ -256,118 +252,90 @@ export function updateStatus(status: vscode.StatusBarItem, document: vscode.Text
     !sameEncoding(inspection.detectedEncoding, match.rule.encoding)
   ) {
     const detectedLabel = encodingInfo(inspection.detectedEncoding).label;
-    status.text = `$(warning) ${t("Open: {0} / Rule: {1} (Actual: {2})", actual, expected, detectedLabel)}`;
-    status.tooltip = [
-      t("Open: {0}", actual),
-      t("Rule: {0}", expected),
-      t("Source: {0} / {1}", match.folder.name, match.rule.pattern),
-      t(
+    return {
+      text: t("Open: {0} / Rule: {1} (Actual: {2})", actual, expected, detectedLabel),
+      detail: t(
         "Saved bytes are {0}, differing from the configured rule. Click to convert and save or inspect the rule.",
         detectedLabel,
       ),
-    ].join("\n");
-    status.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
-    status.show();
-    return;
+    };
   }
-  if (!matches && inspection?.ruleConfirmed === false && inspection.status !== "ok") {
-    if (inspection.status === "detectedMismatch" && inspection.detectedEncoding) {
-      const detectedLabel = encodingInfo(inspection.detectedEncoding).label;
-      const isIso2022Jp = inspection.detectedEncoding.toLowerCase() === ISO2022JP_ENCODING;
-      status.text = `$(warning) ${t("Open: {0} / Rule: {1} (Actual: {2})", actual, expected, detectedLabel)}`;
-      status.tooltip = [
-        t("Open: {0}", actual),
-        t("Rule: {0}", expected),
-        t("Source: {0} / {1}", match.folder.name, match.rule.pattern),
-        isIso2022Jp
+  if (!inspection || inspection.status === "ok" || (!matches && inspection.ruleConfirmed !== false)) {
+    return undefined;
+  }
+  if (inspection.status === "detectedMismatch" && inspection.detectedEncoding) {
+    const detectedLabel = encodingInfo(inspection.detectedEncoding).label;
+    const isIso2022Jp = inspection.detectedEncoding.toLowerCase() === ISO2022JP_ENCODING;
+    return {
+      text: matches
+        ? t("Rule: {0} (Actual: {1})", expected, detectedLabel)
+        : t("Open: {0} / Rule: {1} (Actual: {2})", actual, expected, detectedLabel),
+      detail: isIso2022Jp
           ? t(
               "Saved bytes are {0}, which VS Code cannot open natively. Click to convert and save as UTF-8, etc.",
               detectedLabel,
             )
           : t("Saved bytes appear to be {0}. Click to reopen (no save) or inspect the rule.", detectedLabel),
-      ].join("\n");
-    } else if (inspection.status === "candidateMismatch" && inspection.candidates?.length) {
-      const candidateLabels = inspection.candidates.map((id) => encodingInfo(id).label).join(" / ");
-      status.text = `$(warning) ${t("Open: {0} / Rule: {1} (candidates)", actual, expected)}`;
-      status.tooltip = [
-        t("Open: {0}", actual),
-        t("Rule: {0}", expected),
-        t("Source: {0} / {1}", match.folder.name, match.rule.pattern),
-        t(
-          "Saved bytes match neither the current encoding nor the rule; candidates: {0}. Click to inspect and reopen.",
-          candidateLabels,
-        ),
-      ].join("\n");
-    } else {
-      status.text = `$(warning) ${t("Open: {0} / Rule: {1} (decode loss)", actual, expected)}`;
-      status.tooltip = [
-        t("Open: {0}", actual),
-        t("Rule: {0}", expected),
-        t("Source: {0} / {1}", match.folder.name, match.rule.pattern),
-        t(
-          "Saved bytes could not be decoded without loss in either the current encoding or the rule. Click to reopen or inspect.",
-        ),
-      ].join("\n");
-    }
-    status.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
-    status.show();
-    return;
+    };
   }
-  if (matches && inspection && inspection.status !== "ok") {
-    if (inspection.status === "detectedMismatch" && inspection.detectedEncoding) {
-      const detectedLabel = encodingInfo(inspection.detectedEncoding).label;
-      const isIso2022Jp = inspection.detectedEncoding.toLowerCase() === ISO2022JP_ENCODING;
-      status.text = `$(warning) ${t("Rule: {0} (Actual: {1})", expected, detectedLabel)}`;
-      status.tooltip = [
-        t("Open: {0}", actual),
-        t("Rule: {0}", expected),
-        t("Source: {0} / {1}", match.folder.name, match.rule.pattern),
-        isIso2022Jp
-          ? t(
-              "Saved bytes are {0}, which VS Code cannot open natively. Click to convert and save as UTF-8, etc.",
-              detectedLabel,
-            )
-          : t("Saved bytes appear to be {0}. Click to reopen (no save) or inspect the rule.", detectedLabel),
-      ].join("\n");
-    } else if (inspection.status === "candidateMismatch" && inspection.candidates?.length) {
-      const candidateLabels = inspection.candidates.map((id) => encodingInfo(id).label).join(" / ");
-      status.text = `$(warning) ${t("Rule: {0} (candidates)", expected)}`;
-      status.tooltip = [
-        t("Open: {0}", actual),
-        t("Rule: {0}", expected),
-        t("Source: {0} / {1}", match.folder.name, match.rule.pattern),
-        t(
-          "Saved bytes do not match the configured rule; candidates: {0}. Click to inspect and reopen.",
-          candidateLabels,
-        ),
-      ].join("\n");
-    } else {
-      status.text = `$(warning) ${t("Rule: {0} (decode loss)", expected)}`;
-      status.tooltip = [
-        t("Open: {0}", actual),
-        t("Rule: {0}", expected),
-        t("Source: {0} / {1}", match.folder.name, match.rule.pattern),
-        t(
+  if (inspection.status === "candidateMismatch" && inspection.candidates?.length) {
+    const candidateLabels = inspection.candidates.map((id) => encodingInfo(id).label).join(" / ");
+    return {
+      text: matches
+        ? t("Rule: {0} (candidates)", expected)
+        : t("Open: {0} / Rule: {1} (candidates)", actual, expected),
+      detail: matches
+        ? t(
+            "Saved bytes do not match the configured rule; candidates: {0}. Click to inspect and reopen.",
+            candidateLabels,
+          )
+        : t(
+            "Saved bytes match neither the current encoding nor the rule; candidates: {0}. Click to inspect and reopen.",
+            candidateLabels,
+          ),
+    };
+  }
+  return {
+    text: matches
+      ? t("Rule: {0} (decode loss)", expected)
+      : t("Open: {0} / Rule: {1} (decode loss)", actual, expected),
+    detail: matches
+      ? t(
           "Saved bytes could not be decoded without loss using the configured rule ({0}). Click to reopen or inspect.",
           expected,
+        )
+      : t(
+          "Saved bytes could not be decoded without loss in either the current encoding or the rule. Click to reopen or inspect.",
         ),
-      ].join("\n");
-    }
+  };
+}
+
+export function updateStatus(status: vscode.StatusBarItem, document: vscode.TextDocument): void {
+  status.command = "autoEncoding.inspectActiveFile";
+  const comparison = activeComparison();
+  if (comparison) return showComparisonStatus(status, comparison);
+  if (document.uri.scheme === "git") return showGitStatus(status, document);
+
+  const match = resolveRule(document.uri);
+  const inspection = currentFileInspection(document);
+  if (!match) return showUnruledStatus(status, document, inspection);
+
+  const actual = encodingInfo(document.encoding).label;
+  const expected = encodingInfo(match.rule.encoding).label;
+  const matches = isDocumentEncodingMatch(document, match);
+  const warning = ruleWarning(match, inspection, matches, actual, expected);
+  if (matches && !warning) {
+    status.text = `$(symbol-text) ${expected}`;
+    status.backgroundColor = undefined;
+  } else {
+    status.text = `$(warning) ${warning?.text ?? t("Open: {0} / Rule: {1}", actual, expected)}`;
     status.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
-    status.show();
-    return;
   }
-  status.text = matches
-    ? `$(symbol-text) ${expected}`
-    : `$(warning) ${t("Open: {0} / Rule: {1}", actual, expected)}`;
-  status.backgroundColor = matches
-    ? undefined
-    : new vscode.ThemeColor("statusBarItem.warningBackground");
   status.tooltip = [
     t("Open: {0}", actual),
     t("Rule: {0}", expected),
     t("Source: {0} / {1}", match.folder.name, match.rule.pattern),
-    t("Click to inspect the rule or reopen with another encoding."),
+    warning?.detail ?? t("Click to inspect the rule or reopen with another encoding."),
   ].join("\n");
   status.show();
 }

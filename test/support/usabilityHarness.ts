@@ -1,6 +1,6 @@
 import * as fs from "node:fs/promises";
-import { mkdtemp, mkdir, rm, stat, writeFile, readFile, rename, readdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
+import { workspaceFixture, type WorkspaceFixture } from "./workspaceFixture.js";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { type TestContext } from "node:test";
@@ -43,41 +43,17 @@ export class Uri {
   }
 }
 
-export async function harness(t: TestContext, input: Record<string, string | Uint8Array>) {
-  const root = await mkdtemp(path.join(tmpdir(), "encoding-usability-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  for (const [name, data] of Object.entries(input)) {
-    await mkdir(path.dirname(path.join(root, name)), { recursive: true });
-    await writeFile(path.join(root, name), data);
-  }
-  const events = new Map<string, Emitter>();
-  const on = (name: string) => {
-    const emitter = new Emitter();
-    events.set(name, emitter);
-    return emitter.event;
-  };
+function usabilityWorkspace(
+  { root, services, fire }: WorkspaceFixture,
+  input: Record<string, string | Uint8Array>,
+) {
   const folder = { uri: Uri.file(root), name: "workspace", index: 0 };
   const config = new Map<string, unknown>();
   const inheritedConfig = new Map<string, unknown>();
   const configReads = new Map<string, number>();
   const configFailures: string[] = [];
-  const state = new Map<string, unknown>();
-  const globalStateMap = new Map<string, unknown>();
-  let syncedKeys: readonly string[] | undefined;
-  let beforeStateUpdate: ((key: string, value: unknown) => void) | undefined;
-  const unreadableDirectories = new Set<string>();
-  const messages: string[] = [];
-  const picks: unknown[] = [];
-  const confirmations: string[] = [];
-  const information: (string | Promise<string | undefined>)[] = [];
-  const shownPicks: { items: Record<string, unknown>[]; title?: string; placeHolder?: string }[] = [];
   const searchPatterns: string[] = [];
-  let decorationChanges = 0;
-  const commands = new Map<string, (...args: unknown[]) => Promise<unknown>>();
-  let decorations: import("../../src/ruleDecorations.js").EncodingDecorationProvider | undefined;
   let duringDecode: (() => void) | undefined;
-  let progressCancellation: Cancellation | undefined;
-  const disposable = { dispose() {} };
   const workspace = {
     workspaceFile: Uri.file(path.join(root, "test.code-workspace")) as Uri | undefined,
     workspaceFolders: [folder],
@@ -107,7 +83,7 @@ export async function harness(t: TestContext, input: Record<string, string | Uin
         }
         if (value === undefined) config.delete(key);
         else config.set(key, value);
-        events.get("configuration")?.fire({ affectsConfiguration: () => true });
+        fire("configuration", { affectsConfiguration: () => true });
       },
     }),
     findFiles: async (
@@ -129,30 +105,7 @@ export async function harness(t: TestContext, input: Record<string, string | Uin
         .slice(0, limit)
         .map((name) => Uri.file(path.join(root, name)));
     },
-    fs: {
-      stat: async (uri: Uri) => {
-        const s = await stat(uri.fsPath);
-        return { type: s.isDirectory() ? 2 : 1, size: s.size };
-      },
-      createDirectory: async (uri: Uri) => {
-        await mkdir(uri.fsPath, { recursive: true });
-      },
-      writeFile: async (uri: Uri, bytes: Uint8Array) => {
-        await writeFile(uri.fsPath, bytes);
-      },
-      readFile: async (uri: Uri) => new Uint8Array(await readFile(uri.fsPath)),
-      rename: async (from: Uri, to: Uri) => {
-        await rename(from.fsPath, to.fsPath);
-      },
-      delete: async (uri: Uri, options?: { recursive?: boolean }) => {
-        await rm(uri.fsPath, { recursive: options?.recursive ?? false });
-      },
-      readDirectory: async (uri: Uri) =>
-        (await readdir(uri.fsPath, { withFileTypes: true })).map((entry) => [
-          entry.name,
-          entry.isDirectory() ? 2 : 1,
-        ]),
-    },
+    ...services,
     decode: async (bytes: Uint8Array, options: { encoding: string }) => {
       duringDecode?.();
       if (options.encoding !== "utf8" && options.encoding !== "utf8bom") {
@@ -167,20 +120,25 @@ export async function harness(t: TestContext, input: Record<string, string | Uin
       if (options.encoding !== "utf8") throw new Error("unsupported fixture encoding");
       return new TextEncoder().encode(text);
     },
-    createFileSystemWatcher: () => ({
-      ...disposable,
-      onDidChange: on("fileChange"),
-      onDidCreate: on("fileCreate"),
-      onDidDelete: on("fileDelete"),
-    }),
-    onDidChangeTextDocument: on("edit"),
-    onDidOpenTextDocument: on("open"),
-    onDidCloseTextDocument: on("close"),
-    onWillSaveTextDocument: on("willSave"),
-    onDidSaveTextDocument: on("save"),
-    onDidChangeConfiguration: on("configuration"),
-    onDidChangeWorkspaceFolders: on("folders"),
   };
+  return {
+    workspace, config, inheritedConfig, configReads, configFailures, searchPatterns,
+    duringDecode: (action: () => void) => {
+      duringDecode = action;
+    },
+  };
+}
+
+const disposable = { dispose() {} };
+
+function usabilityWindow({ on }: WorkspaceFixture) {
+  const messages: string[] = [];
+  const picks: unknown[] = [];
+  const confirmations: string[] = [];
+  const information: (string | Promise<string | undefined>)[] = [];
+  const shownPicks: { items: Record<string, unknown>[]; title?: string; placeHolder?: string }[] = [];
+  let decorations: import("../../src/ruleDecorations.js").EncodingDecorationProvider | undefined;
+  let progressCancellation: Cancellation | undefined;
   const window = {
     activeTextEditor: undefined as { document: unknown } | undefined,
     onDidChangeActiveTextEditor: on("active"),
@@ -216,6 +174,70 @@ export async function harness(t: TestContext, input: Record<string, string | Uin
       return action({ report() {} }, progressCancellation.token);
     },
   };
+  return {
+    window, messages, picks, confirmations, information, shownPicks,
+    getDecorations() {
+      if (!decorations) throw new Error("Decoration provider was not registered");
+      return decorations;
+    },
+    cancelProgress() {
+      if (!progressCancellation) throw new Error("No active progress");
+      progressCancellation.cancel();
+    },
+  };
+}
+
+function extensionState(root: string) {
+  const state = new Map<string, unknown>();
+  const globalStateMap = new Map<string, unknown>();
+  let syncedKeys: readonly string[] | undefined;
+  let beforeStateUpdate: ((key: string, value: unknown) => void) | undefined;
+  const memento = {
+    get: (key: string) => state.get(key),
+    update: async (key: string, value: unknown) => {
+      beforeStateUpdate?.(key, value);
+      state.set(key, value);
+    },
+  };
+  const globalMemento = {
+    keys: () => [...globalStateMap.keys()],
+    get: (key: string) => globalStateMap.get(key),
+    update: async (key: string, value: unknown) => {
+      beforeStateUpdate?.(key, value);
+      if (value === undefined) globalStateMap.delete(key);
+      else globalStateMap.set(key, value);
+    },
+    setKeysForSync: (keys: readonly string[]) => {
+      syncedKeys = keys;
+    },
+  };
+  const subscriptions: Array<{ dispose(): void }> = [];
+  const context = {
+    workspaceState: memento,
+    globalState: globalMemento,
+    subscriptions,
+    extensionPath: process.cwd(),
+    globalStorageUri: Uri.file(path.join(root, "storage")),
+  } as unknown as import("vscode").ExtensionContext;
+  return {
+    context, subscriptions, state,
+    globalState: globalStateMap,
+    getSyncedKeys: () => syncedKeys,
+    beforeStateUpdate: (action: (key: string, value: unknown) => void) => {
+      beforeStateUpdate = action;
+    },
+  };
+}
+
+async function activateWorkspace(
+  t: TestContext,
+  root: string,
+  workspace: ReturnType<typeof usabilityWorkspace>["workspace"],
+  window: ReturnType<typeof usabilityWindow>["window"],
+) {
+  const { context, subscriptions, ...storage } = extensionState(root);
+  const unreadableDirectories = new Set<string>();
+  const commands = new Map<string, (...args: unknown[]) => Promise<unknown>>();
   const vscode = {
     ViewColumn: { Active: -1 },
     workspace,
@@ -269,79 +291,57 @@ export async function harness(t: TestContext, input: Record<string, string | Uin
       },
     },
   }) as Runtime;
-  const memento = {
-    get: (key: string) => state.get(key),
-    update: async (key: string, value: unknown) => {
-      beforeStateUpdate?.(key, value);
-      state.set(key, value);
-    },
-  };
-  const globalMemento = {
-    keys: () => [...globalStateMap.keys()],
-    get: (key: string) => globalStateMap.get(key),
-    update: async (key: string, value: unknown) => {
-      beforeStateUpdate?.(key, value);
-      if (value === undefined) globalStateMap.delete(key);
-      else globalStateMap.set(key, value);
-    },
-    setKeysForSync: (keys: readonly string[]) => {
-      syncedKeys = keys;
-    },
-  };
-  const subscriptions: Array<{ dispose(): void }> = [];
-  const context = {
-    workspaceState: memento,
-    globalState: globalMemento,
-    subscriptions,
-    extensionPath: process.cwd(),
-    globalStorageUri: Uri.file(path.join(root, "storage")),
-  } as unknown as import("vscode").ExtensionContext;
   runtime.activate(context);
+  t.after(() => subscriptions.forEach((item) => item.dispose()));
+  return { runtime, context, storage, commands, unreadableDirectories, subscriptions };
+}
+
+export async function harness(t: TestContext, input: Record<string, string | Uint8Array>) {
+  const fixture = await workspaceFixture(t, input);
+  const { root, fire } = fixture;
+  const model = usabilityWorkspace(fixture, input);
+  const { workspace } = model;
+  const ui = usabilityWindow(fixture);
+  const { window, getDecorations, ...prompts } = ui;
+  const { runtime, context, storage, commands, unreadableDirectories, subscriptions } =
+    await activateWorkspace(t, root, workspace, window);
+  let decorationChanges = 0;
+  const decorations = getDecorations();
   subscriptions.push(
-    decorations!.onDidChangeFileDecorations(() => {
+    decorations.onDidChangeFileDecorations(() => {
       decorationChanges++;
     }),
   );
-  t.after(() => subscriptions.forEach((item) => item.dispose()));
+  const configurationFor = () =>
+    workspace.getConfiguration() as unknown as import("vscode").WorkspaceConfiguration;
   return {
-    config,
-    configFailures,
-    state,
-    globalState: globalStateMap,
-    getSyncedKeys: () => syncedKeys,
-    unreadableDirectories,
-    messages,
+    ...model,
+    ...storage,
+    ...prompts,
     window,
-    workspace,
+    unreadableDirectories,
     runtime,
-    picks,
-    confirmations,
-    information,
-    shownPicks,
-    searchPatterns,
-    configReads,
-    inheritedConfig,
     configurationChanged: () =>
-      events.get("configuration")!.fire({ affectsConfiguration: () => true }),
-    foldersChanged: () => events.get("folders")!.fire(),
+      fire("configuration", { affectsConfiguration: () => true }),
+    foldersChanged: () => fire("folders"),
     changes: () => ({ decorations: decorationChanges }),
     command: (name: string, ...args: unknown[]) => commands.get(`autoEncoding.${name}`)!(...args),
     fileSelection: (name: string, rule?: string) =>
-      runtime.selectConversion(
+      runtime.selectConversion({
         context,
-        () => rule,
-        () => workspace.getConfiguration() as unknown as import("vscode").WorkspaceConfiguration,
-        Uri.file(path.join(root, name)) as import("vscode").Uri,
-        undefined,
-        "file",
-      ),
+        expectedEncodingFor: () => rule,
+        configurationFor,
+        suppliedUri: Uri.file(path.join(root, name)) as import("vscode").Uri,
+        scope: "file",
+      }),
     selection: () =>
-      runtime.selectConversion(
+      runtime.selectConversion({
         context,
-        () => undefined,
-        () => workspace.getConfiguration() as unknown as import("vscode").WorkspaceConfiguration,
-        folder.uri as import("vscode").Uri,
-      ),
+        expectedEncodingFor: () => undefined,
+        configurationFor,
+        suppliedUri: Uri.file(root) as import("vscode").Uri,
+        scope: "folder",
+      }),
     uri: (name: string) => Uri.file(path.join(root, name)),
     save: async (name: string, text: string) => {
       const document = {
@@ -355,9 +355,9 @@ export async function harness(t: TestContext, input: Record<string, string | Uin
         lineAt: () => ({ range: { end: text.length } }),
         offsetAt: (position: number) => position,
       };
-      events.get("willSave")!.fire({ document });
+      fire("willSave", { document });
       await writeFile(document.uri.fsPath, text);
-      events.get("save")!.fire(document);
+      fire("save", document);
     },
     edit: (name: string, text: string) => {
       const document = {
@@ -369,23 +369,16 @@ export async function harness(t: TestContext, input: Record<string, string | Uin
       };
       workspace.textDocuments = [document];
       window.activeTextEditor = { document };
-      events.get("edit")!.fire({ document, contentChanges: [{ text }] });
+      fire("edit", { document, contentChanges: [{ text }] });
     },
     badge: (name: string) => {
-      const decoration = decorations!.provideFileDecoration(
+      const decoration = decorations.provideFileDecoration(
         Uri.file(path.join(root, name)) as import("vscode").Uri,
       );
       return decoration && "badge" in decoration ? decoration : undefined;
     },
     folderBadge: (name: string) =>
-      decorations!.provideFileDecoration(Uri.file(path.join(root, name)) as import("vscode").Uri),
-    cancelProgress: () => progressCancellation!.cancel(),
-    duringDecode: (action: () => void) => {
-      duringDecode = action;
-    },
-    beforeStateUpdate: (action: (key: string, value: unknown) => void) => {
-      beforeStateUpdate = action;
-    },
+      decorations.provideFileDecoration(Uri.file(path.join(root, name)) as import("vscode").Uri),
   };
 }
 

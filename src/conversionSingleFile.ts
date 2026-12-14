@@ -1,25 +1,21 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
-import { conversionSelectionBackupBytes, assessEncodingConversion } from "./conversionCore.js";
+import { assessEncodingConversion } from "./conversionCore.js";
 import { activeConversionState } from "./conversionBackup.js";
-import { isDirty, hashBytes } from "./conversionResources.js";
-import { encodingInfo } from "./rules.js";
+import { isDirty } from "./conversionResources.js";
+import { type ConversionLocation, createCandidate, confirmSelection } from "./conversionCandidate.js";
 import { readPinnedLocalFile } from "./pinnedLocalFile.js";
 import { resolveRealPathWithin } from "./localPathSafety.js";
 import { classifyEncoding, classifyLineEndings, detectUtf16Signal } from "./scanCore.js";
 import { isManualEncodingOverride } from "./editorEncoding.js";
 import {
-  type ConversionCandidate,
   type ConversionSelection,
   confirmProtectedBackup,
   decodeSourcePreview,
-  formatByteSize,
   formatLineEndingSummary,
   pickConversionPreset,
   pickSingleSourceEncoding,
-  previewText,
-  replacingBackupNotice,
   skipReasonLabel,
 } from "./conversionPrompts.js";
 import {
@@ -28,33 +24,18 @@ import {
   vscodeCodec,
 } from "./conversionSource.js";
 
-/** Inspects a single local file and builds a confirmed conversion selection. */
-export async function selectSingleFileConversion(options: {
+interface FileOptions extends ConversionLocation {
   readonly context: vscode.ExtensionContext;
   readonly fileUri: vscode.Uri;
-  readonly folderUri: vscode.Uri;
-  readonly folderRealPath: string;
-  readonly workspaceRootRealPath: string;
   readonly resolvedWritePath?: string;
   readonly standalone?: boolean;
-  readonly maxFileSize: number;
   readonly autoDetectEncodings: readonly string[];
   readonly expectedEncodingFor: (uri: vscode.Uri) => string | undefined;
   readonly suppliedTargetEncoding?: string;
-}): Promise<ConversionSelection | undefined> {
-  const {
-    context,
-    fileUri,
-    folderUri,
-    folderRealPath,
-    workspaceRootRealPath,
-    resolvedWritePath,
-    standalone = false,
-    maxFileSize,
-    autoDetectEncodings,
-    expectedEncodingFor,
-    suppliedTargetEncoding,
-  } = options;
+}
+
+async function readSelectedFile(options: FileOptions) {
+  const { fileUri, folderRealPath, workspaceRootRealPath, resolvedWritePath, maxFileSize } = options;
   const basename = path.basename(fileUri.fsPath);
   const resolvedPath =
     resolvedWritePath ?? (await resolveRealPathWithin(folderRealPath, fileUri.fsPath));
@@ -71,8 +52,6 @@ export async function selectSingleFileConversion(options: {
     );
     return undefined;
   }
-  let original: Uint8Array;
-  let originalIdentity: string;
   try {
     const info = await vscode.workspace.fs.stat(writeUri);
     if (info.size > maxFileSize) {
@@ -91,44 +70,41 @@ export async function selectSingleFileConversion(options: {
       );
       return undefined;
     }
-    original = read.bytes;
-    originalIdentity = read.identity;
+    return { original: read.bytes, originalIdentity: read.identity, writeUri, basename };
   } catch {
     void vscode.window.showInformationMessage(t("{0}: Failed to read or inspect", basename));
     return undefined;
   }
+}
 
-  const classification = await classifyEncoding(original, "utf8", vscodeCodec, {
-    alternativeEncodings: autoDetectEncodings,
-    allowNonCanonicalShiftJis: true,
-  });
-  if (classification.kind === "skip") {
-    void vscode.window.showInformationMessage(`${basename}: ${skipReasonLabel("binary")}`);
-    return undefined;
-  }
-  const state = activeConversionState(context);
-  if (!(await confirmProtectedBackup(state))) {
-    return undefined;
-  }
+type SelectedFile = NonNullable<Awaited<ReturnType<typeof readSelectedFile>>>;
 
+async function selectEncodings(
+  options: FileOptions,
+  file: SelectedFile,
+  classification: Awaited<ReturnType<typeof classifyEncoding>>,
+) {
+  const { expectedEncodingFor, suppliedTargetEncoding, fileUri } = options;
+  const { original, writeUri, basename } = file;
   const openDocEncoding = findOpenDocumentEncoding(fileUri, writeUri);
   const manualOverride = isManualEncodingOverride(fileUri) || isManualEncodingOverride(writeUri);
   const fileRuleEncoding = expectedEncodingFor(fileUri)?.toLowerCase();
 
+  const hints = { fileRuleEncoding, openDocEncoding, manualOverride };
+  const resolveSource = (convertingEncoding: boolean) =>
+    resolveAutoSourceEncoding(original, classification, {
+      ...hints,
+      convertingEncoding,
+      allowRuleDisambiguation: false,
+      isCancellationRequested: () => false,
+    });
   let targetLineEnding: "lf" | "crlf" | undefined;
   let requestedTarget: string | undefined;
 
   if (suppliedTargetEncoding) {
     requestedTarget = suppliedTargetEncoding;
   } else {
-    const previewAuto = await resolveAutoSourceEncoding(original, classification, {
-      convertingEncoding: true,
-      fileRuleEncoding,
-      openDocEncoding,
-      manualOverride,
-      allowRuleDisambiguation: false,
-      isCancellationRequested: () => false,
-    });
+    const previewAuto = await resolveSource(true);
     const currentEncodingHint =
       previewAuto.kind === "resolved" ? previewAuto.encoding : undefined;
     const currentEolLabel = formatLineEndingSummary(
@@ -146,25 +122,13 @@ export async function selectSingleFileConversion(options: {
     targetLineEnding = preset.targetLineEnding;
   }
 
-  const convertingEncoding = Boolean(requestedTarget);
-  const autoResolved = await resolveAutoSourceEncoding(original, classification, {
-    convertingEncoding,
-    fileRuleEncoding,
-    openDocEncoding,
-    manualOverride,
-    allowRuleDisambiguation: false,
-    isCancellationRequested: () => false,
-  });
+  const autoResolved = await resolveSource(Boolean(requestedTarget));
   const needsConfirmation = autoResolved.kind === "ambiguous";
   let sourceEncoding: string | undefined;
   if (autoResolved.kind === "resolved") {
     sourceEncoding = autoResolved.encoding;
   } else if (autoResolved.kind === "ambiguous") {
-    const picked = await pickSingleSourceEncoding(original, classification, {
-      fileRuleEncoding,
-      openDocEncoding,
-      manualOverride,
-    });
+    const picked = await pickSingleSourceEncoding(original, classification, hints);
     if (picked.noneAvailable) {
       void vscode.window.showInformationMessage(`${basename}: ${skipReasonLabel("sourceMismatch")}`);
       return undefined;
@@ -176,6 +140,33 @@ export async function selectSingleFileConversion(options: {
   }
 
   const targetEncoding = requestedTarget ?? sourceEncoding;
+  return { sourceEncoding, targetEncoding, targetLineEnding, needsConfirmation };
+}
+
+/** Inspects a single local file and builds a confirmed conversion selection. */
+export async function selectSingleFileConversion(
+  options: FileOptions,
+): Promise<ConversionSelection | undefined> {
+  const file = await readSelectedFile(options);
+  if (!file) return undefined;
+  const { original, originalIdentity, writeUri, basename } = file;
+  const { autoDetectEncodings, context, fileUri } = options;
+  const classification = await classifyEncoding(original, "utf8", vscodeCodec, {
+    alternativeEncodings: autoDetectEncodings,
+    allowNonCanonicalShiftJis: true,
+  });
+  if (classification.kind === "skip") {
+    void vscode.window.showInformationMessage(`${basename}: ${skipReasonLabel("binary")}`);
+    return undefined;
+  }
+  const state = activeConversionState(context);
+  if (!(await confirmProtectedBackup(state))) {
+    return undefined;
+  }
+
+  const encodings = await selectEncodings(options, file, classification);
+  if (!encodings) return undefined;
+  const { sourceEncoding, targetEncoding, targetLineEnding } = encodings;
   const assessment = await assessEncodingConversion(
     original,
     sourceEncoding,
@@ -189,56 +180,20 @@ export async function selectSingleFileConversion(options: {
     return undefined;
   }
 
-  const beforeEol = classifyLineEndings(original, sourceEncoding);
-  const eolLabel = formatLineEndingSummary(beforeEol);
-  const relativePath = path.relative(folderUri.fsPath, fileUri.fsPath).replaceAll(path.sep, "/");
-  const candidate: ConversionCandidate = {
-    uri: fileUri,
+  const candidate = createCandidate({
+    location: options,
+    scope: options.standalone ? "standalone" : "file",
+    fileUri,
     writeUri,
-    relativePath,
+    original,
+    originalIdentity,
+    ...encodings,
+    text: assessment.prepared.text,
+  });
+  return confirmSelection(state, "file", {
+    selected: [candidate],
     sourceEncoding,
     targetEncoding,
-    originalHash: hashBytes(original),
-    originalSize: original.byteLength,
-    originalIdentity,
-    maxSize: maxFileSize,
-    conversionRootRealPath: folderRealPath,
-    workspaceRootRealPath,
-    ...(standalone ? { standalone: true } : {}),
-    needsConfirmation,
-    label: relativePath,
-    description: `${encodingInfo(sourceEncoding).label} → ${encodingInfo(targetEncoding).label} / ${eolLabel} → ${targetLineEnding?.toUpperCase() ?? eolLabel}`,
-    detail: previewText(assessment.prepared.text),
-    picked: true,
-  };
-
-  const backupBytes = conversionSelectionBackupBytes([candidate.originalSize]);
-  if (backupBytes === undefined) {
-    void vscode.window.showErrorMessage(
-      t("Backup size for selected files exceeds 512 MiB. Please convert smaller batches."),
-    );
-    return undefined;
-  }
-
-  if (needsConfirmation) {
-    const eolPart = targetLineEnding
-      ? t("EOL → {0}", targetLineEnding.toUpperCase())
-      : t("Keep EOL");
-    const conversionDescription = `${encodingInfo(sourceEncoding).label} → ${encodingInfo(targetEncoding).label} / ${eolPart}`;
-    const backupNotice = replacingBackupNotice(state);
-    const confirmAction = t("Convert");
-    const confirm = await vscode.window.showWarningMessage(
-      t("Convert {0} file(s)? {1}.", 1, conversionDescription) +
-        ` ${t("{0} file(s) have uncertain encoding detection.", 1)}` +
-        ` ${t("Original data ({0}) will be backed up locally.", formatByteSize(backupBytes))}` +
-        backupNotice,
-      { modal: true },
-      confirmAction,
-    );
-    if (confirm !== confirmAction) {
-      return undefined;
-    }
-  }
-
-  return { selected: [candidate], sourceEncoding, targetEncoding, targetLineEnding };
+    targetLineEnding,
+  });
 }

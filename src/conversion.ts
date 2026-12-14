@@ -100,14 +100,14 @@ export class ConversionManager {
     suppliedTargetEncoding: string | undefined,
     scope: "folder" | "file",
   ): Promise<ConversionCompletion | undefined> {
-    const selection = await selectConversion(
-      this.context,
-      (uri) => this.expectedEncodingFor(uri),
-      (cfgScope) => this.configurationFor(cfgScope),
+    const selection = await selectConversion({
+      context: this.context,
+      expectedEncodingFor: (uri) => this.expectedEncodingFor(uri),
+      configurationFor: (scope) => this.configurationFor(scope),
       suppliedUri,
       suppliedTargetEncoding,
       scope,
-    );
+    });
     if (!selection) return undefined;
     const { selected, targetEncoding, targetLineEnding } = selection;
     const conversion = await this.performConversion(

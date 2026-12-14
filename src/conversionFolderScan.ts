@@ -2,18 +2,17 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
 import { assessEncodingConversion } from "./conversionCore.js";
-import { isDirty, hashBytes } from "./conversionResources.js";
+import { isDirty } from "./conversionResources.js";
 import { ENCODINGS, encodingInfo } from "./rules.js";
 import { readPinnedLocalFile } from "./pinnedLocalFile.js";
 import { resolveRealPathWithin } from "./localPathSafety.js";
-import { classifyEncoding, classifyLineEndings } from "./scanCore.js";
-import { compileGlob } from "./boundedGlob.js";
+import { classifyEncoding } from "./scanCore.js";
+import { createCandidate, type ConversionLocation } from "./conversionCandidate.js";
+import type { compileGlob } from "./boundedGlob.js";
 import { DirectoryScanCursor } from "./directoryScanCursor.js";
 import {
   AUTO_SOURCE,
   type ConversionCandidate,
-  formatLineEndingSummary,
-  previewText,
   skipReasonLabel,
 } from "./conversionPrompts.js";
 import { resolveAutoSourceEncoding, vscodeCodec } from "./conversionSource.js";
@@ -26,34 +25,175 @@ export interface FolderScanResult {
   readonly exceededLimit: boolean;
 }
 
-/** Scans a folder under size/count bounds and collects convertible candidates with exclusion reasons. */
-export async function scanFolderConversionCandidates(options: {
-  readonly folderUri: vscode.Uri;
-  readonly folderRealPath: string;
-  readonly workspaceRootRealPath: string;
+export interface FolderScanOptions extends ConversionLocation {
   readonly maxFiles: number;
-  readonly maxFileSize: number;
   readonly autoDetectEncodings: readonly string[];
   readonly exclusion: ReturnType<typeof compileGlob>;
   readonly selectedSource: string;
   readonly requestedTarget?: string;
   readonly targetLineEnding?: "lf" | "crlf";
   readonly expectedEncodingFor: (uri: vscode.Uri) => string | undefined;
-}): Promise<FolderScanResult> {
+}
+
+async function listFiles(options: FolderScanOptions, token: vscode.CancellationToken) {
+  const { folderUri, exclusion, maxFiles } = options;
+  const cursor = new DirectoryScanCursor(folderUri.fsPath, (candidate, directory) => {
+    const relative = path.relative(folderUri.fsPath, candidate).replaceAll(path.sep, "/");
+    return exclusion.match(relative) || (directory && exclusion.match(`${relative}/`));
+  });
+  const foundUris: vscode.Uri[] = [];
+  try {
+    while (foundUris.length <= maxFiles && !token.isCancellationRequested) {
+      const page = await cursor.peek(
+        Math.min(500, maxFiles + 1 - foundUris.length),
+        () => token.isCancellationRequested,
+      );
+      if (page.unreadable.length) throw new Error(t("Could not read target folder."));
+      foundUris.push(...page.paths.map((name) => vscode.Uri.file(name)));
+      cursor.commit(page.paths.length);
+      if (page.complete) break;
+    }
+    return foundUris;
+  } finally {
+    await cursor.dispose();
+  }
+}
+
+async function needsManualReview(
+  original: Uint8Array,
+  selectedSource: string,
+  token: vscode.CancellationToken,
+): Promise<boolean> {
+  if (selectedSource === AUTO_SOURCE) return false;
+  const useAllEncodings =
+    selectedSource === "windows1252" || selectedSource === "iso88591";
+  const classification = await classifyEncoding(original, selectedSource, vscodeCodec, {
+    isCancellationRequested: () => token.isCancellationRequested,
+    allowNonCanonicalShiftJis: true,
+    ...(useAllEncodings
+      ? {
+          alternativeEncodings: ENCODINGS.map((encoding) => encoding.id).filter(
+            (encoding) => encoding !== selectedSource,
+          ),
+        }
+      : {}),
+  });
+  return classification.kind !== "match" && classification.kind !== "ascii";
+}
+
+type ScanEntry =
+  | { kind: "candidate"; candidate: ConversionCandidate }
+  | { kind: "excluded"; reason: string; ambiguous?: boolean }
+  | { kind: "cancelled" };
+
+async function inspectEntry(
+  uri: vscode.Uri,
+  options: FolderScanOptions,
+  folderRuleEncoding: string | undefined,
+  token: vscode.CancellationToken,
+): Promise<ScanEntry> {
   const {
-    folderUri,
     folderRealPath,
     workspaceRootRealPath,
-    maxFiles,
     maxFileSize,
-    autoDetectEncodings,
-    exclusion,
     selectedSource,
     requestedTarget,
     targetLineEnding,
     expectedEncodingFor,
+    autoDetectEncodings,
   } = options;
   const convertingEncoding = Boolean(requestedTarget);
+  const resolvedPath = await resolveRealPathWithin(folderRealPath, uri.fsPath);
+  if (!resolvedPath) {
+    return { kind: "excluded", reason: t("Outside target scope or path could not be verified") };
+  }
+  const writeUri = vscode.Uri.file(resolvedPath);
+  if (isDirty(uri, writeUri)) {
+    return { kind: "excluded", reason: t("Has unsaved changes") };
+  }
+  const fileRuleEncoding = expectedEncodingFor(uri)?.toLowerCase();
+  const isConflictingChildRule = Boolean(
+    fileRuleEncoding &&
+    requestedTarget &&
+    fileRuleEncoding !== requestedTarget &&
+    fileRuleEncoding !== folderRuleEncoding,
+  );
+  if (convertingEncoding && isConflictingChildRule) {
+    return { kind: "excluded", reason: t("A different encoding rule applies") };
+  }
+  try {
+    const info = await vscode.workspace.fs.stat(writeUri);
+    if (info.size > maxFileSize) {
+      return { kind: "excluded", reason: t("Exceeds file size limit") };
+    }
+    const read = await readPinnedLocalFile(
+      workspaceRootRealPath,
+      writeUri.fsPath,
+      maxFileSize,
+      () => isDirty(uri, writeUri) || token.isCancellationRequested,
+    );
+    if (!read) {
+      return { kind: "excluded", reason: t("Unchecked (modifying or unreadable)") };
+    }
+    const original = read.bytes;
+    let sourceEncoding = selectedSource;
+    if (selectedSource === AUTO_SOURCE) {
+      const autoClassification = await classifyEncoding(original, "utf8", vscodeCodec, {
+        alternativeEncodings: autoDetectEncodings,
+        allowNonCanonicalShiftJis: true,
+        isCancellationRequested: () => token.isCancellationRequested,
+      });
+      if (token.isCancellationRequested) return { kind: "cancelled" };
+      const resolved = await resolveAutoSourceEncoding(original, autoClassification, {
+        convertingEncoding,
+        fileRuleEncoding,
+        manualOverride: false,
+        allowRuleDisambiguation: true,
+        isCancellationRequested: () => token.isCancellationRequested,
+      });
+      if (resolved.kind === "binary") return { kind: "excluded", reason: skipReasonLabel("binary") };
+      if (resolved.kind === "ambiguous") {
+        return { kind: "excluded", reason: t("Encoding could not be uniquely identified"), ambiguous: true };
+      }
+      sourceEncoding = resolved.encoding;
+    }
+    const targetEncoding = requestedTarget ?? sourceEncoding;
+    const assessment = await assessEncodingConversion(
+      original,
+      sourceEncoding,
+      targetEncoding,
+      vscodeCodec,
+      () => token.isCancellationRequested,
+      targetLineEnding,
+    );
+    if (assessment.kind === "skipped") {
+      return { kind: "excluded", reason: skipReasonLabel(assessment.reason) };
+    }
+    const needsConfirmation = await needsManualReview(original, selectedSource, token);
+    const candidate = createCandidate({
+      location: options,
+      scope: "folder",
+      fileUri: uri,
+      writeUri,
+      sourceEncoding,
+      targetEncoding,
+      targetLineEnding,
+      original,
+      originalIdentity: read.identity,
+      text: assessment.prepared.text,
+      needsConfirmation,
+    });
+    return { kind: "candidate", candidate };
+  } catch {
+    return { kind: "excluded", reason: t("Failed to read or inspect") };
+  }
+}
+
+/** Scans a folder under size/count bounds and collects convertible candidates with exclusion reasons. */
+export async function scanFolderConversionCandidates(
+  options: FolderScanOptions,
+): Promise<FolderScanResult> {
+  const { folderUri, expectedEncodingFor, selectedSource, maxFiles } = options;
   const folderRuleEncoding = expectedEncodingFor(
     vscode.Uri.joinPath(folderUri, "__auto_encoding_probe__"),
   )?.toLowerCase();
@@ -80,26 +220,7 @@ export async function scanFolderConversionCandidates(options: {
       progress.report({ message: t("Listing target files") });
       let uris: readonly vscode.Uri[];
       try {
-        const cursor = new DirectoryScanCursor(folderUri.fsPath, (candidate, directory) => {
-          const relative = path.relative(folderUri.fsPath, candidate).replaceAll(path.sep, "/");
-          return exclusion.match(relative) || (directory && exclusion.match(`${relative}/`));
-        });
-        const foundUris: vscode.Uri[] = [];
-        try {
-          while (foundUris.length <= maxFiles && !token.isCancellationRequested) {
-            const page = await cursor.peek(
-              Math.min(500, maxFiles + 1 - foundUris.length),
-              () => token.isCancellationRequested,
-            );
-            if (page.unreadable.length) throw new Error(t("Could not read target folder."));
-            foundUris.push(...page.paths.map((name) => vscode.Uri.file(name)));
-            cursor.commit(page.paths.length);
-            if (page.complete) break;
-          }
-          uris = foundUris;
-        } finally {
-          await cursor.dispose();
-        }
+        uris = await listFiles(options, token);
       } catch (error) {
         if (token.isCancellationRequested) {
           return { candidates: [], excluded, ambiguousCount, cancelled: true, exceededLimit: false };
@@ -116,132 +237,16 @@ export async function scanFolderConversionCandidates(options: {
       for (const [index, uri] of uris.entries()) {
         if (token.isCancellationRequested) break;
         progress.report({
-          increment: uris.length === 0 ? 100 : 100 / uris.length,
+          increment: 100 / uris.length,
           message: `${index + 1}/${uris.length}`,
         });
-        const resolvedPath = await resolveRealPathWithin(folderRealPath, uri.fsPath);
-        if (!resolvedPath) {
-          recordExcluded(uri, t("Outside target scope or path could not be verified"));
-          continue;
-        }
-        const writeUri = vscode.Uri.file(resolvedPath);
-        if (isDirty(uri, writeUri)) {
-          recordExcluded(uri, t("Has unsaved changes"));
-          continue;
-        }
-        const fileRuleEncoding = expectedEncodingFor(uri)?.toLowerCase();
-        const isConflictingChildRule = Boolean(
-          fileRuleEncoding &&
-          requestedTarget &&
-          fileRuleEncoding !== requestedTarget &&
-          fileRuleEncoding !== folderRuleEncoding,
-        );
-        if (convertingEncoding && isConflictingChildRule) {
-          recordExcluded(uri, t("A different encoding rule applies"));
-          continue;
-        }
-        try {
-          const info = await vscode.workspace.fs.stat(writeUri);
-          if (info.size > maxFileSize) {
-            recordExcluded(uri, t("Exceeds file size limit"));
-            continue;
-          }
-          const read = await readPinnedLocalFile(
-            workspaceRootRealPath,
-            writeUri.fsPath,
-            maxFileSize,
-            () => isDirty(uri, writeUri) || token.isCancellationRequested,
-          );
-          if (!read) {
-            recordExcluded(uri, t("Unchecked (modifying or unreadable)"));
-            continue;
-          }
-          const original = read.bytes;
-          let fileSourceEncoding: string;
-          let needsConfirmation = false;
-          if (selectedSource === AUTO_SOURCE) {
-            const autoClassification = await classifyEncoding(original, "utf8", vscodeCodec, {
-              alternativeEncodings: autoDetectEncodings,
-              allowNonCanonicalShiftJis: true,
-              isCancellationRequested: () => token.isCancellationRequested,
-            });
-            if (token.isCancellationRequested) break;
-            const resolved = await resolveAutoSourceEncoding(original, autoClassification, {
-              convertingEncoding,
-              fileRuleEncoding,
-              manualOverride: false,
-              allowRuleDisambiguation: true,
-              isCancellationRequested: () => token.isCancellationRequested,
-            });
-            if (resolved.kind === "binary") {
-              recordExcluded(uri, skipReasonLabel("binary"));
-              continue;
-            }
-            if (resolved.kind === "ambiguous") {
-              ambiguousCount += 1;
-              recordExcluded(uri, t("Encoding could not be uniquely identified"));
-              continue;
-            }
-            fileSourceEncoding = resolved.encoding;
-          } else {
-            fileSourceEncoding = selectedSource;
-          }
-          const fileTargetEncoding = requestedTarget ?? fileSourceEncoding;
-          const assessment = await assessEncodingConversion(
-            original,
-            fileSourceEncoding,
-            fileTargetEncoding,
-            vscodeCodec,
-            () => token.isCancellationRequested,
-            targetLineEnding,
-          );
-          if (assessment.kind === "skipped") {
-            recordExcluded(uri, skipReasonLabel(assessment.reason));
-            continue;
-          }
-          const prepared = assessment.prepared;
-          if (selectedSource !== AUTO_SOURCE) {
-            const useAllEncodings =
-              selectedSource === "windows1252" || selectedSource === "iso88591";
-            const classification = await classifyEncoding(original, selectedSource, vscodeCodec, {
-              isCancellationRequested: () => token.isCancellationRequested,
-              allowNonCanonicalShiftJis: true,
-              ...(useAllEncodings
-                ? {
-                    alternativeEncodings: ENCODINGS.map((encoding) => encoding.id).filter(
-                      (encoding) => encoding !== selectedSource,
-                    ),
-                  }
-                : {}),
-            });
-            needsConfirmation =
-              classification.kind !== "match" && classification.kind !== "ascii";
-          }
-          const beforeEol = classifyLineEndings(original, fileSourceEncoding);
-          const eolLabel = formatLineEndingSummary(beforeEol);
-          const relativePath = path
-            .relative(folderUri.fsPath, uri.fsPath)
-            .replaceAll(path.sep, "/");
-          found.push({
-            uri,
-            writeUri,
-            relativePath,
-            sourceEncoding: fileSourceEncoding,
-            targetEncoding: fileTargetEncoding,
-            originalHash: hashBytes(original),
-            originalSize: original.byteLength,
-            originalIdentity: read.identity,
-            maxSize: maxFileSize,
-            conversionRootRealPath: folderRealPath,
-            workspaceRootRealPath,
-            needsConfirmation,
-            label: relativePath,
-            description: `${needsConfirmation ? `${t("Review required (uncertain encoding)")} · ` : ""}${encodingInfo(fileSourceEncoding).label} → ${encodingInfo(fileTargetEncoding).label} / ${eolLabel} → ${targetLineEnding?.toUpperCase() ?? eolLabel}`,
-            detail: previewText(prepared.text),
-            picked: !needsConfirmation,
-          });
-        } catch {
-          recordExcluded(uri, t("Failed to read or inspect"));
+        const entry = await inspectEntry(uri, options, folderRuleEncoding, token);
+        if (entry.kind === "cancelled") break;
+        if (entry.kind === "candidate") {
+          found.push(entry.candidate);
+        } else {
+          if (entry.ambiguous) ambiguousCount++;
+          recordExcluded(uri, entry.reason);
         }
       }
       return {

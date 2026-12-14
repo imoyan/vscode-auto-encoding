@@ -15,6 +15,7 @@ const bundle = bundleExtension(`
 export class Uri {
   public constructor(public scheme: string, public path: string, public query = "", public fragment = "") {}
   public get fsPath(): string { return this.path; }
+  public static from(value: { scheme: string; path: string }): Uri { return new Uri(value.scheme, value.path); }
   public static parse(value: string): Uri { return Uri.file(value.slice("file://".length)); }
   public static file(value: string): Uri { return new Uri("file", normalizeFileFsPath(value)); }
   public with(change: { query?: string; fragment?: string }): Uri {
@@ -98,6 +99,9 @@ export async function harness(t: TestContext, options: { rule?: string; autoReop
   let extraTabs: Array<{ input: unknown; label: string; isPreview: boolean }> = [];
   const hooks: {
     gitApi?: unknown;
+    backup?: Uri;
+    provider?: { provideTextDocumentContent: (uri: Uri) => string };
+    preview?: string;
     onOpen?: () => void;
     onShowDoc?: (doc: Doc) => void;
     command?: (args: unknown[]) => unknown;
@@ -128,7 +132,15 @@ export async function harness(t: TestContext, options: { rule?: string; autoReop
           return blob;
         },
       },
+      registerTextDocumentContentProvider: (_scheme: string, provider: NonNullable<typeof hooks.provider>) => {
+        hooks.provider = provider;
+        return { dispose: () => { hooks.provider = undefined; } };
+      },
       openTextDocument: async (uri: Uri, open: { encoding: string }) => {
+        if (uri.scheme === "auto-encoding-preview") {
+          hooks.preview = hooks.provider?.provideTextDocumentContent(uri);
+          return doc(uri);
+        }
         opened.push({ uri, encoding: open.encoding });
         hooks.onOpen?.();
         const existing = documents.find((entry) => entry.uri.toString() === uri.toString()) ?? doc(uri);
@@ -154,6 +166,7 @@ export async function harness(t: TestContext, options: { rule?: string; autoReop
         vsc.window.activeTextEditor = { document };
         return vsc.window.activeTextEditor;
       },
+      showOpenDialog: async () => hooks.backup ? [hooks.backup] : undefined,
       showQuickPick: async (items: Record<string, unknown>[], quickPick: { title?: string }) => {
         shown.push({ items, title: quickPick.title });
         const pick = picks.shift();

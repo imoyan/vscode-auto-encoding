@@ -164,6 +164,12 @@
           "default": true,
           "description": "%config.autoReopen.description%"
         },
+        "autoEncoding.rememberSnapshotBytes": {
+          "type": "boolean",
+          "scope": "application",
+          "default": false,
+          "description": "%config.rememberSnapshotBytes.description%"
+        },
         "autoEncoding.autoReopenGitComparison": {
           "type": "boolean",
           "scope": "resource",

@@ -219,6 +219,9 @@ test("reopening a comparison side preserves both URIs and labels their encodings
   }>("editorEncoding.ts", {
     "node:path": path,
     "node:url": { URLSearchParams },
+    "node:timers": { setTimeout, clearTimeout },
+    "node:crypto": {},
+    "./encodingProbe.js": {},
     "./candidatePreview.js": {
       rankDecodedCandidates: () => [],
       extractNonAsciiPreview: (text: string) => `L1: ${text}`,

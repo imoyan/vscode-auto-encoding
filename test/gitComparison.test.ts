@@ -177,3 +177,41 @@ test("reopening only the working side keeps the Git side as it is without a rule
   assert.equal(await h.align(), false);
   assert.deepEqual(h.opened, [{ uri: h.fileUri, encoding: "eucjp" }]);
 });
+
+for (const reason of ["dirty", "exception"]) {
+  test(`a rejected manual comparison reopen leaves auto alignment enabled (${reason})`, async (t) => {
+    const h = await harness(t, { rule: "shiftjis" });
+    h.doc(h.headUri);
+    const working = h.doc(h.fileUri);
+    h.show(h.headUri, h.fileUri);
+    if (reason === "dirty") working.isDirty = true;
+    else h.hooks.onOpen = () => { throw new Error("unavailable"); };
+    h.picks.push(
+      (items: Record<string, unknown>[]) => items.find((item) => item.action === "modified"),
+      (items: Record<string, unknown>[]) => items.find((item) => item.encoding === "eucjp"),
+    );
+    await h.inspect();
+    assert.equal(h.errors.length, 1);
+    working.isDirty = false;
+    h.hooks.onOpen = undefined;
+    assert.equal(await h.align(), true);
+    assert.deepEqual(h.encodings(), { "gitref=HEAD": "shiftjis", file: "shiftjis" });
+  });
+}
+
+test("a partially blocked comparison keeps only the successful manual selection", async (t) => {
+  const h = await harness(t, { rule: "shiftjis" });
+  h.doc(h.headUri);
+  const working = h.doc(h.fileUri);
+  working.isDirty = true;
+  h.show(h.headUri, h.fileUri);
+  h.picks.push(
+    (items: Record<string, unknown>[]) => items.find((item) => item.action === "choose"),
+    (items: Record<string, unknown>[]) => items.find((item) => item.encoding === "eucjp"),
+  );
+  await h.inspect();
+  assert.deepEqual(h.encodings(), { "gitref=HEAD": "eucjp", file: "utf8" });
+  working.isDirty = false;
+  assert.equal(await h.align(), true);
+  assert.deepEqual(h.encodings(), { "gitref=HEAD": "eucjp", file: "shiftjis" });
+});

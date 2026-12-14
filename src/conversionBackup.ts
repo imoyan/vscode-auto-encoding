@@ -132,6 +132,7 @@ export interface BackupRecord {
   readonly originalSize: number;
   readonly convertedSize: number;
   readonly recoveryRequired: boolean;
+  readonly restored?: true;
   readonly sourceEncoding: string;
   readonly targetEncoding: string;
 }
@@ -171,6 +172,7 @@ export async function readBackupRecord(uri: vscode.Uri): Promise<BackupRecord | 
     typeof candidate.originalHash !== "string" ||
     typeof candidate.convertedHash !== "string" ||
     typeof candidate.recoveryRequired !== "boolean" ||
+    (candidate.restored !== undefined && (candidate.restored !== true || candidate.recoveryRequired)) ||
     typeof candidate.sourceEncoding !== "string" ||
     typeof candidate.targetEncoding !== "string" ||
     typeof candidate.originalSize !== "number" ||
@@ -197,6 +199,7 @@ export async function readBackupRecord(uri: vscode.Uri): Promise<BackupRecord | 
     originalSize: candidate.originalSize,
     convertedSize: candidate.convertedSize,
     recoveryRequired: candidate.recoveryRequired,
+    ...(candidate.restored === true ? { restored: true as const } : {}),
     sourceEncoding: candidate.sourceEncoding,
     targetEncoding: candidate.targetEncoding,
   };

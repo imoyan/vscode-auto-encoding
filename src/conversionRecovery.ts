@@ -64,14 +64,18 @@ interface RecoveryPlan {
   readonly target: ConversionTarget;
 }
 
+async function markRestored(recordUri: vscode.Uri, record: BackupRecord): Promise<void> {
+  await writeJsonAtomic(recordUri, { ...record, recoveryRequired: false, restored: true });
+}
+
 async function prepareRecovery(
   sessionUri: vscode.Uri,
   recordUri: vscode.Uri,
+  backupFile: string,
 ): Promise<RecoveryPlan | Exclude<RecoveryOutcome, "restored">> {
   const record = await readBackupRecord(recordUri);
-  if (!record || !/^\d+\.bin$/.test(record.backupFile)) {
-    return "failed";
-  }
+  if (!record || record.backupFile !== backupFile) return "failed";
+  if (record.restored) return "alreadyRestored";
   const originalUri = vscode.Uri.parse(record.originalUri);
   if (originalUri.scheme !== "file") {
     return "skipped";
@@ -101,6 +105,7 @@ async function prepareRecovery(
   }
   const currentHash = current.contentHash;
   if (currentHash === record.originalHash) {
+    await markRestored(recordUri, record);
     return "alreadyRestored";
   }
   if (currentHash !== record.convertedHash && !(await confirmInterruptedWrite(record))) {
@@ -160,10 +165,11 @@ async function writeProtectedRestore(
   }
 }
 
-async function restoreRecord(session: RecoverySession, recordUri: vscode.Uri): Promise<RecoveryOutcome> {
+async function restoreRecord(session: RecoverySession, serial: string): Promise<RecoveryOutcome> {
   let file: PinnedLocalFile | undefined;
   try {
-    const plan = await prepareRecovery(session.sessionUri, recordUri);
+    const recordUri = vscode.Uri.joinPath(session.sessionUri, `${serial}.json`);
+    const plan = await prepareRecovery(session.sessionUri, recordUri, `${serial}.bin`);
     if (typeof plan === "string") return plan;
     const { target, rootRealPath, maxSize, record } = plan;
     const { uri: originalUri, writeUri: resolvedUri } = target;
@@ -182,6 +188,7 @@ async function restoreRecord(session: RecoverySession, recordUri: vscode.Uri): P
       return "skipped";
     }
     if (!(await writeProtectedRestore(session, plan, file))) return "skipped";
+    await markRestored(recordUri, record);
     session.onFileTouched(originalUri);
     await reopenCleanDocument(originalUri, record.sourceEncoding);
     return "restored";
@@ -190,6 +197,20 @@ async function restoreRecord(session: RecoverySession, recordUri: vscode.Uri): P
   } finally {
     await file?.dispose();
   }
+}
+
+async function inspectBackupPairs(sessionUri: vscode.Uri) {
+  const entries = await vscode.workspace.fs.readDirectory(sessionUri);
+  const files = new Set(
+    entries.filter(([, type]) => type === vscode.FileType.File).map(([name]) => name),
+  );
+  const pairs: string[] = [];
+  for (const name of files) {
+    const serial = /^(\d+)\.json$/.exec(name)?.[1];
+    if (serial && files.has(`${serial}.bin`)) pairs.push(serial);
+  }
+  const incomplete = !pairs.length || pairs.length * 2 !== entries.length;
+  return { pairs: pairs.sort(), incomplete };
 }
 
 export async function restoreLastConversion(
@@ -223,37 +244,39 @@ export async function restoreLastConversion(
 
   const session = { sessionString, sessionUri, protectedKey, state, onFileTouched };
   const counts = { restored: 0, alreadyRestored: 0, skipped: 0, failed: 0, manual: 0 };
-  let recordCount = 0;
+  let inventoryProblem = false;
   try {
-    const entries = await vscode.workspace.fs.readDirectory(sessionUri);
-    const recordNames = entries
-      .filter(([name, type]) => type === vscode.FileType.File && /^\d+\.json$/.test(name))
-      .map(([name]) => name)
-      .sort();
-    recordCount = recordNames.length;
-    for (const recordName of recordNames) {
-      const recordUri = vscode.Uri.joinPath(sessionUri, recordName);
-      const result = await restoreRecord(session, recordUri);
+    const inventory = await inspectBackupPairs(sessionUri);
+    inventoryProblem = inventory.incomplete;
+    for (const serial of inventory.pairs) {
+      const result = await restoreRecord(session, serial);
       counts[result]++;
     }
+    if (!inventoryProblem && counts.restored + counts.alreadyRestored === inventory.pairs.length) {
+      const latest = await inspectBackupPairs(sessionUri);
+      inventoryProblem =
+        latest.incomplete ||
+        latest.pairs.length !== inventory.pairs.length ||
+        latest.pairs.some((serial, index) => serial !== inventory.pairs[index]);
+    }
   } catch (error) {
+    inventoryProblem = true;
     const message = error instanceof Error ? error.message : String(error);
     void vscode.window.showErrorMessage(t("Failed to read conversion backup: {0}", message));
-    return false;
   }
 
   const { restored, alreadyRestored, skipped, manual } = counts;
   const failed = counts.failed + manual;
-  if (recordCount > 0 && restored + alreadyRestored === recordCount) {
+  if (!inventoryProblem && skipped === 0 && failed === 0) {
     await state.update(lastKey, undefined);
     if (state.get<string>(protectedKey) === sessionString) {
       await state.update(protectedKey, undefined);
     }
     await deleteStoredBackupSession(context.globalStorageUri, sessionUri.toString());
-  } else if (recordCount > 0 && backup.protectSkipped) {
+  } else if (backup.protectSkipped) {
     await state.update(protectedKey, sessionString);
   }
-  if (manual > 0) {
+  if (inventoryProblem || failed > 0) {
     void vscode.window.showErrorMessage(
       t(
         "Some files could not be automatically restored safely. Backup data is preserved at {0}.",

@@ -65,6 +65,7 @@ test("undo retains recovery state, rejects replacements and clears read-only com
     targetEncoding: "utf8bom",
     recoveryRequired: false,
   };
+  const freshRecord = record;
   let disk = "converted";
   let writes = 0;
   let removed = false;
@@ -94,7 +95,7 @@ test("undo retains recovery state, rejects replacements and clears read-only com
         workspaceFolders: [{ uri: uri("/workspace") }],
         getWorkspaceFolder: () => ({ uri: uri("/workspace") }),
         fs: {
-          readDirectory: async () => [["0.json", 1]],
+          readDirectory: async () => [["0.json", 1], ["0.bin", 1]],
         },
       },
       window: {
@@ -202,6 +203,8 @@ test("undo retains recovery state, rejects replacements and clears read-only com
   assert.equal(state.get("protected"), undefined);
   assert.ok(prompts.some((message) => message.includes("Replace the current contents")));
 
+  assert.equal("restored" in record && record.restored, true);
+  record = freshRecord;
   writable = false;
   removed = false;
   state.set("last", "/storage/session");
@@ -210,6 +213,7 @@ test("undo retains recovery state, rejects replacements and clears read-only com
   assert.equal(state.get("last"), undefined);
   assert.equal(writes, 2);
 
+  record = freshRecord;
   writable = true;
   replacement = true;
   disk = "converted";

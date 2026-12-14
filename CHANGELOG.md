@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-15
+
+### Fixed
+- Preserve incomplete conversion backups and restore files whose backup data and metadata are both available.
+- Skip files already restored during a previous Undo attempt so that retrying does not overwrite later edits.
+- Distinguish metadata errors after a successful write from failures to write the file.
+- Keep automatic Git comparison alignment available when a manual encoding change fails or is skipped.
+- Warn when an earlier rule overrides a newly registered file rule and show which encoding applies.
+
 ## [0.3.1] - 2026-12-02
 
 ### Added

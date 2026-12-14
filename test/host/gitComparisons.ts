@@ -265,6 +265,8 @@ async function verifyMultiDiff(
   const mdEucjpHead = gitApi.toGitUri(mdEucjp, "HEAD");
   const mdTiedHead = gitApi.toGitUri(mdTied, "HEAD");
   const noticesBeforeMultiDiff = notices.length;
+  const hasExpectedText = (uri: vscode.Uri) =>
+    visibleDocumentOf(uri)?.getText().includes("日本語テスト") === true;
 
   await vscode.commands.executeCommand("_workbench.openMultiDiffEditor", {
     title: "Mixed Encoding Multi-Diff",
@@ -283,6 +285,8 @@ async function verifyMultiDiff(
       visibleDocumentOf(mdSjis)?.encoding === "shiftjis" &&
       visibleDocumentOf(mdEucjpHead)?.encoding === "eucjp" &&
       visibleDocumentOf(mdEucjp)?.encoding === "eucjp" &&
+      hasExpectedText(mdSjis) &&
+      hasExpectedText(mdEucjp) &&
       visibleDocumentOf(prevCommitUri)?.encoding === "shiftjis" &&
       visibleDocumentOf(currCommitUri)?.encoding === "shiftjis",
     () =>
@@ -292,6 +296,8 @@ async function verifyMultiDiff(
         sjisRight: visibleDocumentOf(mdSjis)?.encoding,
         eucLeft: visibleDocumentOf(mdEucjpHead)?.encoding,
         eucRight: visibleDocumentOf(mdEucjp)?.encoding,
+        sjisTextReady: hasExpectedText(mdSjis),
+        eucTextReady: hasExpectedText(mdEucjp),
         tiedLeft: visibleDocumentOf(mdTiedHead)?.encoding,
         tiedRight: visibleDocumentOf(mdTied)?.encoding,
       }),

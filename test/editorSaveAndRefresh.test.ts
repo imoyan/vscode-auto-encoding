@@ -177,6 +177,10 @@ test("onDidChangeWorkspaceFolders keeps dirty baselines and re-evaluates open do
 
   // Removing the workspace folder clears diagnostics on open documents
   await h.fireWorkspaceFoldersChange([]);
+  await h.waitFor(
+    () => h.diagnosticsFor("clean-sjis.txt").length === 0,
+    "workspace removal cleared the Shift JIS diagnostic",
+  );
   assert.deepEqual(h.diagnosticsFor("clean-sjis.txt"), []);
 });
 

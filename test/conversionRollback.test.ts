@@ -172,3 +172,62 @@ test("a second stale conversion while the pointer is still stuck keeps the real 
   await h.command("undoLastConversion");
   assert.equal((await readFile(h.uri("a.txt").fsPath)).toString(), "alpha");
 });
+
+test("failure clearing protection after a write stops the batch and leaves it undoable", async (t) => {
+  const h = await harness(t, { "batch/a.txt": "alpha", "batch/b.txt": "beta" });
+  h.picks.push(
+    (items: Record<string, unknown>[]) =>
+      items.find((item) => item.targetEncoding === "utf8bom" && !item.targetLineEnding),
+    (items: Record<string, unknown>[]) =>
+      items.sort((a, b) => String(a.label).localeCompare(String(b.label))),
+  );
+  h.confirmations.push("Convert");
+  h.beforeStateUpdate((key, value) => {
+    if (key === PROTECTED && value === undefined) throw new Error("metadata unavailable");
+  });
+
+  assert.equal(await h.command("convertFolder", h.uri("batch")), false);
+  assert.equal(await readFile(h.uri("batch/a.txt").fsPath, "utf8"), "\ufeffalpha");
+  assert.equal(await readFile(h.uri("batch/b.txt").fsPath, "utf8"), "beta");
+  const session = h.state.get(LAST);
+  assert.ok(typeof session === "string");
+  assert.equal(h.state.get(PROTECTED), session);
+  assert.deepEqual((await readdir(fileURLToPath(session))).sort(), ["000001.bin", "000001.json"]);
+
+  h.beforeStateUpdate(() => undefined);
+  h.confirmations.push("Undo");
+  assert.equal(await h.command("undoLastConversion"), true);
+  assert.equal(await readFile(h.uri("batch/a.txt").fsPath, "utf8"), "alpha");
+  assert.equal(h.state.get(LAST), undefined);
+  assert.equal(h.state.get(PROTECTED), undefined);
+});
+
+test("an edit during restore protection skips the write and preserves a retryable backup", async (t) => {
+  const h = await harness(t, { "a.txt": "alpha" });
+  h.picks.push((items: Record<string, unknown>[]) =>
+    items.find((item) => item.targetEncoding === "utf8bom" && !item.targetLineEnding),
+  );
+  assert.equal(await h.command("convertFile", h.uri("a.txt")), true);
+  const session = h.state.get(LAST);
+  assert.ok(typeof session === "string");
+  const record = path.join(fileURLToPath(session), "000001.json");
+  const before = await readFile(record);
+  h.beforeStateUpdate((key, value) => {
+    if (key === PROTECTED && value === session) h.edit("a.txt", "unsaved");
+  });
+  h.confirmations.push("Undo");
+  assert.equal(await h.command("undoLastConversion"), false);
+  assert.equal(await readFile(h.uri("a.txt").fsPath, "utf8"), "\ufeffalpha");
+  assert.deepEqual(await readFile(record), before);
+  assert.equal(h.state.get(PROTECTED), session);
+  assert.equal(h.state.get(LAST), session);
+
+  h.beforeStateUpdate(() => undefined);
+  h.workspace.textDocuments = [];
+  h.window.activeTextEditor = undefined;
+  h.confirmations.push("Undo");
+  assert.equal(await h.command("undoLastConversion"), true);
+  assert.equal(await readFile(h.uri("a.txt").fsPath, "utf8"), "alpha");
+  assert.equal(h.state.get(LAST), undefined);
+  assert.equal(h.state.get(PROTECTED), undefined);
+});

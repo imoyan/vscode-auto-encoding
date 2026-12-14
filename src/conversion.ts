@@ -1,36 +1,19 @@
 import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
-import {
-  ConversionOperationGate,
-  ConversionTargetWriteError,
-  conversionBackupDisposition,
-  writeConversionIfCurrent,
-} from "./conversionCore.js";
+import { ConversionOperationGate, conversionBackupDisposition } from "./conversionCore.js";
+import { writeConversionBatch } from "./conversionWrite.js";
 import {
   LAST_BACKUP_KEY,
   PROTECTED_BACKUP_KEY,
-  type BackupRecord,
   activeConversionState,
   isConversionBackupSession,
   pruneEmptyWindowBackups,
-  writeJsonAtomic,
-  deleteIfPresent,
   deleteStoredBackupSession,
 } from "./conversionBackup.js";
-import { selectConversion, type ConversionCandidate } from "./conversionSelection.js";
+import { selectConversion, type ConversionSelection } from "./conversionSelection.js";
 import { restoreLastConversion } from "./conversionRecovery.js";
 import {
-  prepareConversion,
-  isDirty,
-  hashBytes,
-  reopenCleanDocument,
-} from "./conversionResources.js";
-import { encodingInfo } from "./rules.js";
-import { PinnedLocalFile } from "./pinnedLocalFile.js";
-import { resolveRealPathWithin, resolveStandaloneRegularFile } from "./localPathSafety.js";
-import {
-  type ConversionCounts,
   type ConversionRunResult,
   type ConversionCompletion,
   describeConversion,
@@ -109,12 +92,7 @@ export class ConversionManager {
       scope,
     });
     if (!selection) return undefined;
-    const { selected, targetEncoding, targetLineEnding } = selection;
-    const conversion = await this.performConversion(
-      selected,
-      targetEncoding,
-      targetLineEnding,
-    );
+    const conversion = await this.performConversion(selection);
     if (conversion.counts.converted > 0 || conversion.recoveryRequiredPaths.length > 0) {
       this.onFilesChanged();
     }
@@ -122,28 +100,16 @@ export class ConversionManager {
   }
 
   public async undoLastConversion(): Promise<boolean> {
-    return (
-      (await this.runExclusive(async () => {
-        await this.repairPendingPointerRollback();
-        const state = activeConversionState(this.context);
-        return restoreLastConversion(
-          this.context,
-          () => this.onFilesChanged(),
-          this.undoTarget(state) ?? null,
-          (uri) => this.onFileTouched(uri),
-          undefined,
-          state,
-        );
-      })) ?? false
-    );
+    return this.undoBackupSession();
   }
 
-  private async undoBackupSession(expectedSession: string): Promise<boolean> {
+  private async undoBackupSession(expectedSession?: string): Promise<boolean> {
     return (
       (await this.runExclusive(async () => {
         await this.repairPendingPointerRollback();
         const state = activeConversionState(this.context);
-        if (this.undoTarget(state) !== expectedSession) {
+        const session = this.undoTarget(state);
+        if (expectedSession !== undefined && session !== expectedSession) {
           void vscode.window.showInformationMessage(
             t("Another conversion occurred after this notification, so the older conversion was not undone."),
           );
@@ -152,7 +118,7 @@ export class ConversionManager {
         return restoreLastConversion(
           this.context,
           () => this.onFilesChanged(),
-          expectedSession,
+          session ?? null,
           (uri) => this.onFileTouched(uri),
           undefined,
           state,
@@ -217,9 +183,7 @@ export class ConversionManager {
   }
 
   private async performConversion(
-    candidates: readonly ConversionCandidate[],
-    targetEncoding: string,
-    targetLineEnding?: "lf" | "crlf",
+    selection: ConversionSelection,
   ): Promise<ConversionRunResult> {
     await this.repairPendingPointerRollback();
     const state = activeConversionState(this.context);
@@ -245,154 +209,13 @@ export class ConversionManager {
     if (!(await isConversionBackupSession(this.context.globalStorageUri, sessionUri))) {
       throw new Error(t("Could not safely verify the backup location. Conversion was not started."));
     }
-    let backupRegistered = false;
-    let recoveryRequired = false;
-    const recoveryRequiredPaths: string[] = [];
-
-    const progressTitle =
-      targetEncoding === "auto"
-        ? t("Converting line endings ({0})", targetLineEnding?.toUpperCase() ?? "")
-        : t("Converting to {0}", encodingInfo(targetEncoding).label);
-    const counts = await vscode.window.withProgress(
-      {
-        location: vscode.ProgressLocation.Notification,
-        title: progressTitle,
-        cancellable: false,
-      },
-      async (progress) => {
-        const counts: ConversionCounts = {
-          converted: 0,
-          skippedChanged: 0,
-          skippedDirty: 0,
-          failed: 0,
-        };
-        for (const [index, candidate] of candidates.entries()) {
-          progress.report({
-            increment: candidates.length === 0 ? 100 : 100 / candidates.length,
-            message: `${index + 1}/${candidates.length} ${candidate.relativePath}`,
-          });
-          if (isDirty(candidate.uri, candidate.writeUri)) {
-            counts.skippedDirty += 1;
-            continue;
-          }
-          let file: PinnedLocalFile | undefined;
-          try {
-            if (!(await candidatePathIsCurrent(candidate))) {
-              counts.skippedChanged += 1;
-              continue;
-            }
-            file = await PinnedLocalFile.open(
-              candidate.workspaceRootRealPath,
-              candidate.writeUri.fsPath,
-              candidate.maxSize,
-              true,
-            );
-            const read = file?.read;
-            if (
-              !file ||
-              !read ||
-              read.identity !== candidate.originalIdentity ||
-              isDirty(candidate.uri, candidate.writeUri) ||
-              read.contentHash !== candidate.originalHash
-            ) {
-              counts.skippedChanged += 1;
-              continue;
-            }
-            const original = read.bytes;
-            const prepared = await prepareConversion(
-              original,
-              candidate.sourceEncoding,
-              candidate.targetEncoding,
-              undefined,
-              targetLineEnding,
-            );
-            if (!prepared) {
-              counts.skippedChanged += 1;
-              continue;
-            }
-            if (isDirty(candidate.uri, candidate.writeUri) || !(await file.isCurrent())) {
-              counts.skippedChanged += 1;
-              continue;
-            }
-            const pinnedFile = file;
-            const serial = String(index + 1).padStart(6, "0");
-            const backupFile = `${serial}.bin`;
-            const backupUri = vscode.Uri.joinPath(sessionUri, backupFile);
-            const recordUri = vscode.Uri.joinPath(sessionUri, `${serial}.json`);
-            const record: BackupRecord = {
-              version: 1,
-              originalUri: candidate.uri.toString(),
-              resolvedUri: candidate.writeUri.toString(),
-              conversionRootUri: vscode.Uri.file(candidate.conversionRootRealPath).toString(),
-              ...(candidate.standalone
-                ? { standalone: true }
-                : {
-                    workspaceRootUri: vscode.Uri.file(candidate.workspaceRootRealPath).toString(),
-                  }),
-              relativePath: candidate.relativePath,
-              backupFile,
-              originalHash: candidate.originalHash,
-              convertedHash: hashBytes(prepared.converted),
-              originalSize: original.byteLength,
-              convertedSize: prepared.converted.byteLength,
-              recoveryRequired: false,
-              sourceEncoding: candidate.sourceEncoding,
-              targetEncoding: candidate.targetEncoding,
-            };
-            const written = await writeConversionIfCurrent({
-              writeBackup: async () => vscode.workspace.fs.writeFile(backupUri, original),
-              writeRecord: async () => writeJsonAtomic(recordUri, record),
-              isCurrent: async () =>
-                (await candidatePathIsCurrent(candidate)) &&
-                !isDirty(candidate.uri, candidate.writeUri) &&
-                (await pinnedFile.isCurrent()),
-              registerBackup: async () => {
-                if (!backupRegistered) {
-                  await state.update(LAST_BACKUP_KEY, sessionUri.toString());
-                  backupRegistered = true;
-                }
-              },
-              markTargetStarted: async () => {
-                await state.update(PROTECTED_BACKUP_KEY, sessionUri.toString());
-                await writeJsonAtomic(recordUri, { ...record, recoveryRequired: true });
-              },
-              writeTarget: async () => pinnedFile.writeConverted(prepared.converted),
-              recoverTarget: async () => {
-                throw new Error("Retaining backup because immediate recovery cannot be guaranteed safely.");
-              },
-              markTargetCompleted: async () => {
-                await writeJsonAtomic(recordUri, record);
-                if (state.get<string>(PROTECTED_BACKUP_KEY) === sessionUri.toString()) {
-                  await state.update(PROTECTED_BACKUP_KEY, undefined);
-                }
-              },
-              cleanupBackup: async () => {
-                await deleteIfPresent(recordUri);
-                await deleteIfPresent(backupUri);
-              },
-            });
-            if (!written) {
-              counts.skippedChanged += 1;
-              continue;
-            }
-            this.onFileTouched(candidate.uri);
-            await reopenCleanDocument(candidate.uri, candidate.targetEncoding);
-            counts.converted += 1;
-          } catch (error) {
-            if (error instanceof ConversionTargetWriteError && error.recoveryFailed) {
-              recoveryRequired = true;
-              recoveryRequiredPaths.push(candidate.relativePath);
-              counts.failed += 1;
-              break;
-            }
-            counts.failed += 1;
-          } finally {
-            await file?.dispose();
-          }
-        }
-        return counts;
-      },
+    const { counts, recoveryRequiredPaths, backupRegistered } = await writeConversionBatch(
+      state,
+      sessionUri,
+      selection,
+      (uri) => this.onFileTouched(uri),
     );
+    const recoveryRequired = recoveryRequiredPaths.length > 0;
     let backupManagementFailed = false;
     let pointerRollbackFailed = false;
     try {
@@ -447,23 +270,4 @@ export class ConversionManager {
       release();
     }
   }
-}
-
-async function candidatePathIsCurrent(candidate: ConversionCandidate): Promise<boolean> {
-  if (candidate.standalone) {
-    const resolved = await resolveStandaloneRegularFile(candidate.uri.fsPath);
-    return (
-      resolved !== undefined &&
-      resolved.parentRealPath === candidate.conversionRootRealPath &&
-      vscode.Uri.file(resolved.fileRealPath).toString() === candidate.writeUri.toString()
-    );
-  }
-  const resolvedPath = await resolveRealPathWithin(
-    candidate.conversionRootRealPath,
-    candidate.uri.fsPath,
-  );
-  return (
-    resolvedPath !== undefined &&
-    vscode.Uri.file(resolvedPath).toString() === candidate.writeUri.toString()
-  );
 }

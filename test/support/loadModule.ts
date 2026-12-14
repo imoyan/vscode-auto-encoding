@@ -22,7 +22,7 @@ export function loadModule<T>(
       TextDecoder,
       require: (id: string) => {
         if (id in dependencies) return dependencies[id];
-        if (id.startsWith("./editorEncoding") && id.endsWith(".js")) {
+        if (id === "./conversionTarget.js" || (id.startsWith("./editorEncoding") && id.endsWith(".js"))) {
           const sibling = `${id.slice(2, -3)}.ts`;
           const cached = internalCache.get(sibling);
           if (cached) return cached;

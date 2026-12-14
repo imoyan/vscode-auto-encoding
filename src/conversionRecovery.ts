@@ -14,6 +14,7 @@ import {
 } from "./conversionBackup.js";
 import { isDirty, hashBytes, reopenCleanDocument } from "./conversionResources.js";
 import { PinnedLocalFile, readPinnedLocalFile } from "./pinnedLocalFile.js";
+import { type ConversionTarget, targetPathIsCurrent } from "./conversionTarget.js";
 import {
   resolveRealDirectory,
   resolveRealPathWithin,
@@ -28,7 +29,169 @@ interface ResolvedRecoveryTarget {
   readonly manualRecoveryRequired: boolean;
 }
 
-/** Called inside ConversionManager's exclusive gate shared by conversion and restore. */
+interface RecoverySession {
+  readonly sessionString: string;
+  readonly sessionUri: vscode.Uri;
+  readonly protectedKey: string;
+  readonly state: vscode.Memento;
+  readonly onFileTouched: (uri: vscode.Uri) => void;
+}
+
+type RecoveryOutcome = "restored" | "alreadyRestored" | "skipped" | "failed" | "manual";
+
+async function confirmInterruptedWrite(record: BackupRecord): Promise<boolean> {
+  if (!record.recoveryRequired) return false;
+  const restoreAction = t("Restore from Backup");
+  const recovery = await vscode.window.showWarningMessage(
+    t(
+      "{0} may not have finished writing during the previous conversion or restore. Replace the current contents with the backed-up original data?",
+      record.relativePath,
+    ),
+    { modal: true },
+    restoreAction,
+  );
+  return recovery === restoreAction;
+}
+
+interface RecoveryPlan {
+  readonly record: BackupRecord;
+  readonly recordUri: vscode.Uri;
+  readonly backupBytes: Uint8Array;
+  readonly rootRealPath: string;
+  readonly maxSize: number;
+  readonly identity: string;
+  readonly contentHash: string;
+  readonly target: ConversionTarget;
+}
+
+async function prepareRecovery(
+  sessionUri: vscode.Uri,
+  recordUri: vscode.Uri,
+): Promise<RecoveryPlan | Exclude<RecoveryOutcome, "restored">> {
+  const record = await readBackupRecord(recordUri);
+  if (!record || !/^\d+\.bin$/.test(record.backupFile)) {
+    return "failed";
+  }
+  const originalUri = vscode.Uri.parse(record.originalUri);
+  if (originalUri.scheme !== "file") {
+    return "skipped";
+  }
+  const target = await resolveRecoveryTarget(record, originalUri);
+  const { rootRealPath, conversionRootRealPath, resolvedUri } = target;
+  if (target.manualRecoveryRequired) {
+    return "manual";
+  }
+  if (
+    !rootRealPath ||
+    !conversionRootRealPath ||
+    !resolvedUri ||
+    record.resolvedUri !== resolvedUri.toString() ||
+    isDirty(originalUri, resolvedUri)
+  ) {
+    return "skipped";
+  }
+  const maxSize = conversionBackupReadLimit(record.originalSize, record.convertedSize);
+  const current = await readPinnedLocalFile(
+    rootRealPath,
+    resolvedUri.fsPath,
+    maxSize,
+  );
+  if (!current || isDirty(originalUri, resolvedUri)) {
+    return "skipped";
+  }
+  const currentHash = current.contentHash;
+  if (currentHash === record.originalHash) {
+    return "alreadyRestored";
+  }
+  if (currentHash !== record.convertedHash && !(await confirmInterruptedWrite(record))) {
+    return "skipped";
+  }
+  const backupBytes = await readVerifiedBackup(sessionUri, record);
+  if (!backupBytes) return "failed";
+  return {
+    record,
+    recordUri,
+    backupBytes,
+    rootRealPath,
+    maxSize,
+    identity: current.identity,
+    contentHash: currentHash,
+    target: {
+      uri: originalUri,
+      writeUri: resolvedUri,
+      conversionRootRealPath,
+      standalone: target.standalone,
+    },
+  };
+}
+
+async function writeProtectedRestore(
+  session: RecoverySession,
+  plan: RecoveryPlan,
+  file: PinnedLocalFile,
+): Promise<boolean> {
+  const { state, protectedKey, sessionString } = session;
+  const { target, recordUri, record, backupBytes } = plan;
+  const { uri, writeUri } = target;
+  const previousProtection = state.get<string>(protectedKey);
+  let writeMayHaveStarted = false;
+  try {
+    await state.update(protectedKey, sessionString);
+    await writeJsonAtomic(recordUri, { ...record, recoveryRequired: true });
+    if (
+      isDirty(uri, writeUri) ||
+      !(await targetPathIsCurrent(target)) ||
+      !(await file.isCurrent()) ||
+      isDirty(uri, writeUri)
+    ) {
+      return false;
+    }
+    writeMayHaveStarted = true;
+    if (!(await file.writeConverted(backupBytes))) {
+      writeMayHaveStarted = false;
+      return false;
+    }
+    return true;
+  } finally {
+    if (!writeMayHaveStarted) {
+      await writeJsonAtomic(recordUri, record);
+      await state.update(protectedKey, previousProtection);
+    }
+  }
+}
+
+async function restoreRecord(session: RecoverySession, recordUri: vscode.Uri): Promise<RecoveryOutcome> {
+  let file: PinnedLocalFile | undefined;
+  try {
+    const plan = await prepareRecovery(session.sessionUri, recordUri);
+    if (typeof plan === "string") return plan;
+    const { target, rootRealPath, maxSize, record } = plan;
+    const { uri: originalUri, writeUri: resolvedUri } = target;
+    file = await PinnedLocalFile.open(
+      rootRealPath,
+      resolvedUri.fsPath,
+      maxSize,
+      true,
+    );
+    if (
+      !file ||
+      file.read.identity !== plan.identity ||
+      file.read.contentHash !== plan.contentHash ||
+      isDirty(originalUri, resolvedUri)
+    ) {
+      return "skipped";
+    }
+    if (!(await writeProtectedRestore(session, plan, file))) return "skipped";
+    session.onFileTouched(originalUri);
+    await reopenCleanDocument(originalUri, record.sourceEncoding);
+    return "restored";
+  } catch {
+    return "failed";
+  } finally {
+    await file?.dispose();
+  }
+}
+
 export async function restoreLastConversion(
   context: vscode.ExtensionContext,
   onFilesChanged: () => void,
@@ -58,11 +221,8 @@ export async function restoreLastConversion(
     return false;
   }
 
-  let restored = 0;
-  let alreadyRestored = 0;
-  let skipped = 0;
-  let failed = 0;
-  let manualRecoveryRequired = false;
+  const session = { sessionString, sessionUri, protectedKey, state, onFileTouched };
+  const counts = { restored: 0, alreadyRestored: 0, skipped: 0, failed: 0, manual: 0 };
   let recordCount = 0;
   try {
     const entries = await vscode.workspace.fs.readDirectory(sessionUri);
@@ -72,124 +232,9 @@ export async function restoreLastConversion(
       .sort();
     recordCount = recordNames.length;
     for (const recordName of recordNames) {
-      let file: PinnedLocalFile | undefined;
-      try {
-        const record = await readBackupRecord(vscode.Uri.joinPath(sessionUri, recordName));
-        if (!record || !/^\d+\.bin$/.test(record.backupFile)) {
-          failed += 1;
-          continue;
-        }
-        const originalUri = vscode.Uri.parse(record.originalUri);
-        if (originalUri.scheme !== "file") {
-          skipped += 1;
-          continue;
-        }
-        const target = await resolveRecoveryTarget(record, originalUri);
-        const { rootRealPath, conversionRootRealPath, resolvedUri } = target;
-        if (target.manualRecoveryRequired) {
-          failed += 1;
-          manualRecoveryRequired = true;
-          continue;
-        }
-        if (
-          !rootRealPath ||
-          !conversionRootRealPath ||
-          !resolvedUri ||
-          record.resolvedUri !== resolvedUri.toString() ||
-          isDirty(originalUri, resolvedUri)
-        ) {
-          skipped += 1;
-          continue;
-        }
-        const maxSize = conversionBackupReadLimit(record.originalSize, record.convertedSize);
-        const current = await readPinnedLocalFile(
-          rootRealPath,
-          resolvedUri.fsPath,
-          maxSize,
-        );
-        if (!current || isDirty(originalUri, resolvedUri)) {
-          skipped += 1;
-          continue;
-        }
-        const currentHash = hashBytes(current.bytes);
-        if (currentHash === record.originalHash) {
-          alreadyRestored += 1;
-          continue;
-        }
-        if (currentHash !== record.convertedHash && !record.recoveryRequired) {
-          skipped += 1;
-          continue;
-        }
-        if (currentHash !== record.convertedHash && record.recoveryRequired) {
-          const restoreAction = t("Restore from Backup");
-          const recovery = await vscode.window.showWarningMessage(
-            t(
-              "{0} may not have finished writing during the previous conversion or restore. Replace the current contents with the backed-up original data?",
-              record.relativePath,
-            ),
-            { modal: true },
-            restoreAction,
-          );
-          if (recovery !== restoreAction) {
-            skipped += 1;
-            continue;
-          }
-        }
-        const backupBytes = await readVerifiedBackup(sessionUri, record);
-        if (!backupBytes) {
-          failed += 1;
-          continue;
-        }
-        file = await PinnedLocalFile.open(
-          rootRealPath,
-          resolvedUri.fsPath,
-          maxSize,
-          true,
-        );
-        if (
-          !file ||
-          file.read.identity !== current.identity ||
-          file.read.contentHash !== current.contentHash ||
-          isDirty(originalUri, resolvedUri)
-        ) {
-          skipped += 1;
-          continue;
-        }
-        const recordUri = vscode.Uri.joinPath(sessionUri, recordName);
-        const previousProtection = state.get<string>(protectedKey);
-        let writeMayHaveStarted = false;
-        try {
-          await state.update(protectedKey, sessionString);
-          await writeJsonAtomic(recordUri, { ...record, recoveryRequired: true });
-          if (
-            isDirty(originalUri, resolvedUri) ||
-            !(await recoveryTargetPathIsCurrent(target, originalUri, resolvedUri)) ||
-            !(await file.isCurrent()) ||
-            isDirty(originalUri, resolvedUri)
-          ) {
-            skipped += 1;
-            continue;
-          }
-          writeMayHaveStarted = true;
-          if (!(await file.writeConverted(backupBytes))) {
-            writeMayHaveStarted = false;
-            skipped += 1;
-            continue;
-          }
-        } finally {
-          if (!writeMayHaveStarted) {
-            await writeJsonAtomic(recordUri, record);
-            await state.update(protectedKey, previousProtection);
-          }
-        }
-        onFileTouched(originalUri);
-        await reopenCleanDocument(originalUri, record.sourceEncoding);
-        restored += 1;
-      } catch {
-        failed += 1;
-      } finally {
-        await file?.dispose();
-      }
+      const recordUri = vscode.Uri.joinPath(sessionUri, recordName);
+      const result = await restoreRecord(session, recordUri);
+      counts[result]++;
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -197,6 +242,8 @@ export async function restoreLastConversion(
     return false;
   }
 
+  const { restored, alreadyRestored, skipped, manual } = counts;
+  const failed = counts.failed + manual;
   if (recordCount > 0 && restored + alreadyRestored === recordCount) {
     await state.update(lastKey, undefined);
     if (state.get<string>(protectedKey) === sessionString) {
@@ -206,7 +253,7 @@ export async function restoreLastConversion(
   } else if (recordCount > 0 && backup.protectSkipped) {
     await state.update(protectedKey, sessionString);
   }
-  if (manualRecoveryRequired) {
+  if (manual > 0) {
     void vscode.window.showErrorMessage(
       t(
         "Some files could not be automatically restored safely. Backup data is preserved at {0}.",
@@ -274,32 +321,6 @@ async function resolveRecoveryTarget(
       workspaceRootRealPath && conversionRootRealPath && !resolvedUri,
     ),
   };
-}
-
-async function recoveryTargetPathIsCurrent(
-  target: ResolvedRecoveryTarget,
-  originalUri: vscode.Uri,
-  resolvedUri: vscode.Uri,
-): Promise<boolean> {
-  if (!target.conversionRootRealPath) {
-    return false;
-  }
-  if (target.standalone) {
-    const resolved = await resolveStandaloneRegularFile(originalUri.fsPath);
-    return (
-      resolved !== undefined &&
-      resolved.parentRealPath === target.conversionRootRealPath &&
-      vscode.Uri.file(resolved.fileRealPath).toString() === resolvedUri.toString()
-    );
-  }
-  const resolvedPath = await resolveRealPathWithin(
-    target.conversionRootRealPath,
-    originalUri.fsPath,
-  );
-  return (
-    resolvedPath !== undefined &&
-    vscode.Uri.file(resolvedPath).toString() === resolvedUri.toString()
-  );
 }
 
 async function resolveOpenWorkspaceRoot(record: BackupRecord): Promise<string | undefined> {

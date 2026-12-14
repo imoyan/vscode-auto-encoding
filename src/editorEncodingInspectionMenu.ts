@@ -34,7 +34,7 @@ const FILE_INSPECT_NOTE = t(
   "Reopen changes display only (does not modify files). To change the saved format, choose Convert and Save.",
 );
 
-type InspectAction =
+export type InspectAction =
   | "candidate"
   | "expected"
   | "choose"

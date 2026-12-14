@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { mkdtemp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
+import { workspaceFixture, type WorkspaceFixture } from "./workspaceFixture.js";
 import path from "node:path";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { type TestContext } from "node:test";
@@ -25,45 +25,16 @@ const bundle = bundleExtension(`
   export { inspectActiveFile, currentFileInspection, isManualEncodingOverride } from "./src/editorEncoding.ts";
 `);
 
-export async function harness(t: TestContext, files: Record<string, Uint8Array>) {
-  const root = await mkdtemp(path.join(tmpdir(), "editor-unruled-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  for (const [name, content] of Object.entries(files)) {
-    await mkdir(path.dirname(path.join(root, name)), { recursive: true });
-    await writeFile(path.join(root, name), content);
-  }
-
-  const events = new Map<string, Emitter>();
-  const on = (name: string) => {
-    const emitter = new Emitter();
-    events.set(name, emitter);
-    return emitter.event;
-  };
+function editorWorkspace(
+  { root, fire, services }: WorkspaceFixture,
+  files: Record<string, Uint8Array>,
+) {
   const folder = { uri: Uri.file(root), name: "workspace", index: 0 };
   const config = new Map<string, unknown>();
   const filesConfig = new Map<string, unknown>();
   const filesLanguageConfig = new Map<string, Record<string, unknown>>();
-  const state = new Map<string, unknown>();
-  const globalState = new Map<string, unknown>();
-  const warnings: { message: string; buttons: string[] }[] = [];
-  const warningResponses: Array<string | undefined> = [];
-  const errors: string[] = [];
-  const picks: unknown[] = [];
-  const shownPicks: { items: Record<string, unknown>[]; title?: string }[] = [];
   const reopenedCalls: { uri: Uri; encoding: string }[] = [];
-  const diagnosticsMap = new Map<string, Diagnostic[]>();
   const documents: MockDoc[] = [];
-  const status = {
-    text: "",
-    tooltip: "",
-    command: "",
-    backgroundColor: undefined as unknown,
-    visible: false,
-    show() { this.visible = true; },
-    hide() { this.visible = false; },
-    dispose() {},
-  };
-
   const makeDoc = (name: string, encoding = "utf8", initialText?: string, uriOverride?: Uri): MockDoc => {
     const uri = uriOverride ?? Uri.file(path.join(root, name));
     const currentText =
@@ -135,7 +106,7 @@ export async function harness(t: TestContext, files: Record<string, Uint8Array>)
         const rel = path.relative(root, targetUri.fsPath).replaceAll(path.sep, "/");
         let raw = files[rel] ?? new Uint8Array();
         if (targetUri.scheme === "file") {
-          try { raw = new Uint8Array(readFileSync(targetUri.fsPath)); } catch { /* keep fixture fallback */ }
+          try { raw = new Uint8Array(readFileSync(targetUri.fsPath)); } catch {}
         }
         const decoded = testDecode(raw, targetEncoding);
         if (existing) {
@@ -143,37 +114,39 @@ export async function harness(t: TestContext, files: Record<string, Uint8Array>)
           existing.version += 1;
           existing.getText = () => decoded;
           existing.lineAt = () => ({ range: { end: decoded.length } });
-          events.get("open")!.fire(existing);
+          fire("open", existing);
           return existing;
         }
         const created = makeDoc(rel, targetEncoding, decoded, targetUri);
-        events.get("open")!.fire(created);
+        fire("open", created);
         return created;
       };
       return openDocumentOverride ? openDocumentOverride(uri, opts, defaultOpen) : defaultOpen(uri, opts);
     },
-    fs: {
-      stat: async (uri: Uri) => { const s = await stat(uri.fsPath); return { type: s.isDirectory() ? 2 : 1, size: s.size }; },
-      createDirectory: async (uri: Uri) => { await mkdir(uri.fsPath, { recursive: true }); },
-      writeFile: async (uri: Uri, bytes: Uint8Array) => { await writeFile(uri.fsPath, bytes); },
-      readFile: async (uri: Uri) => new Uint8Array(await readFile(uri.fsPath)),
-      rename: async (from: Uri, to: Uri) => { await rename(from.fsPath, to.fsPath); },
-      delete: async (uri: Uri, options?: { recursive?: boolean }) => { await rm(uri.fsPath, { recursive: options?.recursive ?? false }); },
-      readDirectory: async (uri: Uri) => (await readdir(uri.fsPath, { withFileTypes: true })).map((entry) => [entry.name, entry.isDirectory() ? 2 : 1]),
-    },
-    createFileSystemWatcher: () => ({
-      dispose() {},
-      onDidChange: on("fileChange"),
-      onDidCreate: on("fileCreate"),
-      onDidDelete: on("fileDelete"),
-    }),
-    onDidChangeTextDocument: on("edit"),
-    onDidOpenTextDocument: on("open"),
-    onDidCloseTextDocument: on("close"),
-    onWillSaveTextDocument: on("willSave"),
-    onDidSaveTextDocument: on("save"),
-    onDidChangeConfiguration: on("configuration"),
-    onDidChangeWorkspaceFolders: on("folders"),
+    ...services,
+  };
+  return {
+    folder, config, filesConfig, filesLanguageConfig, reopenedCalls, workspace, makeDoc,
+    setDecodeOverride: (fn: typeof decodeOverride) => { decodeOverride = fn; },
+    setOpenDocumentOverride: (fn: typeof openDocumentOverride) => { openDocumentOverride = fn; },
+  };
+}
+
+function editorWindow({ on, fire }: WorkspaceFixture) {
+  const warnings: { message: string; buttons: string[] }[] = [];
+  const warningResponses: Array<string | undefined> = [];
+  const errors: string[] = [];
+  const picks: unknown[] = [];
+  const shownPicks: { items: Record<string, unknown>[]; title?: string }[] = [];
+  const status = {
+    text: "",
+    tooltip: "",
+    command: "",
+    backgroundColor: undefined as unknown,
+    visible: false,
+    show() { this.visible = true; },
+    hide() { this.visible = false; },
+    dispose() {},
   };
 
   let activeTab: { input: unknown; label: string; isPreview: boolean } | undefined;
@@ -224,12 +197,42 @@ export async function harness(t: TestContext, files: Record<string, Uint8Array>)
       if (!window.visibleTextEditors.some((entry) => entry.document.uri.toString() === document.uri.toString())) {
         window.visibleTextEditors = [editor];
       }
-      events.get("visible")!.fire(window.visibleTextEditors);
-      events.get("active")!.fire(editor);
+      fire("visible", window.visibleTextEditors);
+      fire("active", editor);
       return editor;
     },
   };
 
+  return {
+    warnings, warningResponses, errors, picks, shownPicks, status, window,
+    setActiveTab: (tab: { input: unknown; label: string; isPreview: boolean } | undefined) => {
+      activeTab = tab;
+    },
+  };
+}
+
+const settle = async (ms = 40) => {
+  await delay(ms);
+  await setImmediate();
+};
+const waitFor = async (predicate: () => boolean, description: string): Promise<void> => {
+  const deadline = Date.now() + 3000;
+  while (!predicate()) {
+    if (Date.now() > deadline) assert.fail(`Timed out waiting for: ${description}`);
+    await delay(10);
+  }
+  await setImmediate();
+};
+
+async function activateEditor(
+  t: TestContext,
+  root: string,
+  workspace: ReturnType<typeof editorWorkspace>["workspace"],
+  window: ReturnType<typeof editorWindow>["window"],
+) {
+  const state = new Map<string, unknown>();
+  const globalState = new Map<string, unknown>();
+  const diagnosticsMap = new Map<string, Diagnostic[]>();
   const vscode = {
     Uri,
     TabInputTextDiff,
@@ -295,83 +298,68 @@ export async function harness(t: TestContext, files: Record<string, Uint8Array>)
   } as unknown as import("vscode").ExtensionContext);
   t.after(() => subscriptions.forEach((item) => item.dispose()));
 
-  const settle = async (ms = 40) => {
-    await delay(ms);
-    await setImmediate();
-  };
-  const waitFor = async (predicate: () => boolean, description: string): Promise<void> => {
-    const deadline = Date.now() + 3000;
-    while (!predicate()) {
-      if (Date.now() > deadline) assert.fail(`Timed out waiting for: ${description}`);
-      await delay(10);
-    }
-    await setImmediate();
-  };
+  const currentInspection = (doc: MockDoc) =>
+    runtime.currentFileInspection(doc as unknown as import("vscode").TextDocument);
 
   return {
-    root,
-    folder,
-    files,
     runtime,
-    config,
-    filesConfig,
-    filesLanguageConfig,
     state,
-    warnings,
-    warningResponses,
-    errors,
-    picks,
-    shownPicks,
-    reopenedCalls,
-    status,
-    workspace,
-    window,
-    events,
     command: async (name: string, ...args: unknown[]) =>
       vscode.commands.executeCommand(`autoEncoding.${name}`, ...args),
-    setDecodeOverride: (fn: typeof decodeOverride) => { decodeOverride = fn; },
-    setOpenDocumentOverride: (fn: typeof openDocumentOverride) => { openDocumentOverride = fn; },
-    makeDoc,
-    setActiveTab: (tab: { input: unknown; label: string; isPreview: boolean } | undefined) => {
-      activeTab = tab;
-    },
     diagnosticsFor: (name: string) => diagnosticsMap.get(Uri.file(path.join(root, name)).toString()) ?? [],
     diagnosticsForUri: (uri: Uri) => diagnosticsMap.get(uri.toString()) ?? [],
-    currentInspection: (doc: MockDoc) => runtime.currentFileInspection(doc as unknown as import("vscode").TextDocument),
+    currentInspection,
+  };
+}
+
+export async function harness(t: TestContext, files: Record<string, Uint8Array>) {
+  const fixture = await workspaceFixture(t, files);
+  const { root, events, fire } = fixture;
+  const model = editorWorkspace(fixture, files);
+  const ui = editorWindow(fixture);
+  const { workspace, makeDoc } = model;
+  const { window, warnings } = ui;
+  const documents = workspace.textDocuments;
+  const extension = await activateEditor(t, root, workspace, window);
+  const { currentInspection } = extension;
+
+  function openVisibleWithoutWait(name: string, encoding = "utf8", uriOverride?: Uri, initialText?: string) {
+    const doc = makeDoc(name, encoding, initialText, uriOverride);
+    const editor = { document: doc };
+    window.activeTextEditor = editor;
+    window.visibleTextEditors = [editor];
+    fire("open", doc);
+    fire("visible", [editor]);
+    fire("active", editor);
+    return doc;
+  }
+
+  return {
+    ...model,
+    ...ui,
+    root,
+    files,
+    ...extension,
+    events,
+    openVisibleWithoutWait,
     openVisible: async (name: string, encoding = "utf8", ready?: (doc: MockDoc) => boolean) => {
-      const doc = makeDoc(name, encoding);
-      const editor = { document: doc };
-      window.activeTextEditor = editor;
-      window.visibleTextEditors = [editor];
-      events.get("open")!.fire(doc);
-      events.get("visible")!.fire([editor]);
-      events.get("active")!.fire(editor);
+      const doc = openVisibleWithoutWait(name, encoding);
       if (ready) await waitFor(() => ready(doc), name);
-      else await waitFor(() => runtime.currentFileInspection(doc as unknown as import("vscode").TextDocument) !== undefined || warnings.length > 0, name);
+      else await waitFor(() => currentInspection(doc) !== undefined || warnings.length > 0, name);
       await settle(40);
-      return doc;
-    },
-    openVisibleWithoutWait: (name: string, encoding = "utf8", uriOverride?: Uri, initialText?: string) => {
-      const doc = makeDoc(name, encoding, initialText, uriOverride);
-      const editor = { document: doc };
-      window.activeTextEditor = editor;
-      window.visibleTextEditors = [editor];
-      events.get("open")!.fire(doc);
-      events.get("visible")!.fire([editor]);
-      events.get("active")!.fire(editor);
       return doc;
     },
     openBackground: async (name: string, encoding = "utf8", uriOverride?: Uri, initialText?: string) => {
       const doc = makeDoc(name, encoding, initialText, uriOverride);
-      events.get("open")!.fire(doc);
+      fire("open", doc);
       await settle();
       return doc;
     },
     hideEditors: async () => {
       window.activeTextEditor = undefined;
       window.visibleTextEditors = [];
-      events.get("visible")!.fire([]);
-      events.get("active")!.fire(undefined);
+      fire("visible", []);
+      fire("active", undefined);
       await settle();
     },
     closeDoc: async (doc: MockDoc) => {
@@ -383,15 +371,15 @@ export async function harness(t: TestContext, files: Record<string, Uint8Array>)
       if (window.activeTextEditor?.document.uri.toString() === key) {
         window.activeTextEditor = window.visibleTextEditors[0];
       }
-      events.get("close")!.fire(doc);
+      fire("close", doc);
       await settle();
     },
     showExistingInEditor: async (doc: MockDoc, ready?: () => boolean) => {
       const editor = { document: doc };
       window.activeTextEditor = editor;
       window.visibleTextEditors = [editor];
-      events.get("visible")!.fire([editor]);
-      events.get("active")!.fire(editor);
+      fire("visible", [editor]);
+      fire("active", editor);
       if (ready) {
         await waitFor(ready, doc.fileName);
         await settle(40);
@@ -404,11 +392,11 @@ export async function harness(t: TestContext, files: Record<string, Uint8Array>)
       doc.version += 1;
       doc.getText = () => newText;
       doc.lineAt = () => ({ range: { end: newText.length } });
-      events.get("edit")!.fire({ document: doc, contentChanges: [{ text: newText }] });
+      fire("edit", { document: doc, contentChanges: [{ text: newText }] });
       await settle(10);
     },
     saveDoc: async (doc: MockDoc, writtenBytes?: Uint8Array, options: { fireFileChange?: boolean } = {}) => {
-      events.get("willSave")!.fire({ document: doc });
+      fire("willSave", { document: doc });
       await settle(10);
       const rel = path.relative(root, doc.uri.fsPath).replaceAll(path.sep, "/");
       const bytes = writtenBytes ?? testEncode(doc.getText(), doc.encoding);
@@ -416,24 +404,24 @@ export async function harness(t: TestContext, files: Record<string, Uint8Array>)
       await writeFile(doc.uri.fsPath, bytes);
       doc.isDirty = false;
       doc.version += 1;
-      events.get("save")!.fire(doc);
+      fire("save", doc);
       await settle(10);
       if (options.fireFileChange !== false) {
-        events.get("fileChange")!.fire(doc.uri);
+        fire("fileChange", doc.uri);
       }
       await settle();
     },
     fireFileChange: async (name: string) => {
-      events.get("fileChange")!.fire(Uri.file(path.join(root, name)));
+      fire("fileChange", Uri.file(path.join(root, name)));
       await settle();
     },
     fireConfigChange: async (section = "autoEncoding") => {
-      events.get("configuration")!.fire({ affectsConfiguration: (target: string) => target === section || target.startsWith(`${section}.`) });
+      fire("configuration", { affectsConfiguration: (target: string) => target === section || target.startsWith(`${section}.`) });
       await settle();
     },
-    fireWorkspaceFoldersChange: async (folders: Array<typeof folder>) => {
+    fireWorkspaceFoldersChange: async (folders: Array<typeof model.folder>) => {
       workspace.workspaceFolders = folders;
-      events.get("folders")!.fire({ added: [], removed: [] });
+      fire("folders", { added: [], removed: [] });
       await settle();
     },
     waitFor,

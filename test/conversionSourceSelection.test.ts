@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { test } from "node:test";
 import { harness } from "./support/usabilityHarness.js";
 import { installMultiEncodingCodec } from "./support/multiEncodingCodec.js";
@@ -273,4 +273,24 @@ test("single file conversion previews non-ASCII lines across encodings, skips fa
   // No "Convert" pushed into confirmations -> user cancels modal
   assert.equal(await h.command("convertFile", h.uri("ambig.txt")), false);
   assert.deepEqual(new Uint8Array(await readFile(h.uri("ambig.txt").fsPath)), ambiguousEuc);
+});
+
+test("source rescan reports the file limit if the folder grows during selection", async (t) => {
+  const original = Uint8Array.from([0xa4, 0xa2, 0xa4, 0xa4, 0x0a]);
+  const h = await harness(t, { "batch/ambiguous.txt": original });
+  installMultiEncodingCodec(h);
+  h.config.set("maxScanFiles", 1);
+  h.picks.push(
+    (items: Record<string, unknown>[]) =>
+      items.find((item) => item.targetEncoding === "utf8" && !item.targetLineEnding),
+    async () => {
+      await writeFile(h.uri("batch/added.txt").fsPath, "added");
+      return { encoding: "shiftjis" };
+    },
+  );
+
+  assert.equal(await h.command("convertFolder", h.uri("batch")), false);
+  assert.ok(h.messages.some((message) => message.includes("more than 1 files")));
+  assert.deepEqual(new Uint8Array(await readFile(h.uri("batch/ambiguous.txt").fsPath)), original);
+  assert.equal(await readFile(h.uri("batch/added.txt").fsPath, "utf8"), "added");
 });

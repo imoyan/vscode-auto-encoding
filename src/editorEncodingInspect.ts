@@ -32,7 +32,12 @@ import {
   reopenWithEncoding,
   reopenWithExpectedEncoding,
 } from "./editorEncodingReopen.js";
-import { pickInspectionAction, REOPEN_NOTE, candidateTargetsFor } from "./editorEncodingInspectionMenu.js";
+import {
+  type InspectAction,
+  pickInspectionAction,
+  REOPEN_NOTE,
+  candidateTargetsFor,
+} from "./editorEncodingInspectionMenu.js";
 
 const MULTI_DIFF_SOURCE_SCHEMES = new Set([
   "changes-multi-diff-source",
@@ -146,7 +151,125 @@ function resolveInspectTarget(
   return { comparison, document, multiDiffs };
 }
 
-/** Opens the encoding inspection QuickPick for the active editor or Git/Multi-Diff comparison. */
+async function switchComparison(
+  comparison: ActiveComparison,
+  effectiveMultiDiffs: readonly ActiveComparison[],
+): Promise<void> {
+  const switchItems = loadedMultiDiffComparisons(effectiveMultiDiffs, comparison)
+    .map((entry) => {
+      const health = evaluateComparisonHealth(entry);
+      const isCurrent = sameComparison(entry, comparison);
+      const fileTarget =
+        entry.modified.scheme === "file" || entry.modified.scheme === "git"
+          ? fileUriForResource(entry.modified)
+          : fileUriForResource(entry.original);
+      const folder = vscode.workspace.getWorkspaceFolder?.(fileTarget);
+      const relative =
+        folder && fileTarget.fsPath
+          ? path.relative(folder.uri.fsPath, fileTarget.fsPath).replaceAll(path.sep, "/")
+          : undefined;
+      const detailParts = [
+        relative && !relative.startsWith("../") ? relative : undefined,
+        isCurrent ? t("Current") : undefined,
+      ].filter((part): part is string => Boolean(part));
+      return {
+        comparison: entry,
+        warn: health.warn,
+        isCurrent,
+        label: `${health.warn ? "$(warning)" : "$(symbol-text)"} ${comparisonDisplayName(entry)}`,
+        description: `${comparisonLabel(entry)}${health.suffix}`,
+        ...(detailParts.length > 0 ? { detail: detailParts.join(" · ") } : {}),
+      };
+    })
+    .sort((a, b) => {
+      if (a.warn !== b.warn) return a.warn ? -1 : 1;
+      if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+      return 0;
+    });
+  const pickedComparison = await vscode.window.showQuickPick(switchItems, {
+    title: t("Select File in Multi-File Diff ({0} files)", switchItems.length),
+    placeHolder: t("Select a file to inspect or reopen its encoding without leaving the diff view."),
+  });
+  if (pickedComparison) {
+    await inspectActiveFile(pickedComparison.comparison);
+  }
+}
+
+async function registerRule(
+  action: "registerFile" | "registerFolder",
+  document: vscode.TextDocument,
+  fileUri: vscode.Uri,
+  comparison: ActiveComparison | undefined,
+): Promise<void> {
+  const registerTarget =
+    action === "registerFile"
+      ? document.uri.scheme === "git"
+        ? document.uri
+        : fileUri
+      : vscode.Uri.file(path.dirname(fileUri.fsPath));
+  const saved = await vscode.commands.executeCommand(
+    action === "registerFile" ? "autoEncoding.configureFile" : "autoEncoding.configureFolder",
+    registerTarget,
+  );
+  if (saved !== true) return;
+  clearWorkspaceRuleCache();
+  clearEncodingDetectionCache();
+  clearCleanFileEncodingInspections();
+  clearAutoReopenFailure();
+  const created =
+    resolveRule(document.uri) ??
+    (comparison
+      ? (resolveRule(comparison.modified) ?? resolveRule(comparison.original))
+      : undefined);
+  if (created) {
+    manualSides.delete(document.uri.toString());
+    if (comparison) {
+      await reopenComparisonToExpectation(comparison, created.rule.encoding);
+    } else {
+      await reopenWithExpectedEncoding(document, created);
+    }
+  }
+}
+
+async function chooseEncoding(
+  action: InspectAction,
+  document: vscode.TextDocument,
+  comparison: ActiveComparison | undefined,
+): Promise<void> {
+  const currentEncoding = document.encoding;
+  const picked = await vscode.window.showQuickPick(
+    ENCODINGS.map((encoding) => ({
+      label: encoding.label,
+      description: sameEncoding(encoding.id, currentEncoding)
+        ? t("{0} · Current encoding", encoding.id)
+        : encoding.id,
+      encoding: encoding.id,
+    })),
+    {
+      title:
+        (action === "original" || action === "modified") && comparison
+          ? t("Select Encoding to Reopen {0} (no save)", sideName(comparison, action))
+          : t("Select Encoding to Reopen (no save)"),
+      placeHolder: REOPEN_NOTE,
+    },
+  );
+  if (!picked) return;
+  if ((action === "original" || action === "modified") && comparison) {
+    await reopenComparisonManually(
+      comparison,
+      [{ uri: comparison[action], encoding: picked.encoding }],
+      true,
+    );
+  } else if (comparison) {
+    const targets = [comparison.original, comparison.modified]
+      .filter((uri) => isReopenableScheme(uri.scheme))
+      .map((uri) => ({ uri, encoding: picked.encoding }));
+    await reopenComparisonManually(comparison, targets, true);
+  } else {
+    await reopenWithEncoding(document, picked.encoding, true);
+  }
+}
+
 export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison): Promise<void> {
   const {
     comparison,
@@ -162,45 +285,7 @@ export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison):
   if (!selected) return;
 
   if (selected.action === "switchComparison" && comparison) {
-    const switchItems = loadedMultiDiffComparisons(effectiveMultiDiffs, comparison)
-      .map((entry) => {
-        const health = evaluateComparisonHealth(entry);
-        const isCurrent = sameComparison(entry, comparison);
-        const fileTarget =
-          entry.modified.scheme === "file" || entry.modified.scheme === "git"
-            ? fileUriForResource(entry.modified)
-            : fileUriForResource(entry.original);
-        const folder = vscode.workspace.getWorkspaceFolder?.(fileTarget);
-        const relative =
-          folder && fileTarget.fsPath
-            ? path.relative(folder.uri.fsPath, fileTarget.fsPath).replaceAll(path.sep, "/")
-            : undefined;
-        const detailParts = [
-          relative && !relative.startsWith("../") ? relative : undefined,
-          isCurrent ? t("Current") : undefined,
-        ].filter((part): part is string => Boolean(part));
-        return {
-          comparison: entry,
-          warn: health.warn,
-          isCurrent,
-          label: `${health.warn ? "$(warning)" : "$(symbol-text)"} ${comparisonDisplayName(entry)}`,
-          description: `${comparisonLabel(entry)}${health.suffix}`,
-          ...(detailParts.length > 0 ? { detail: detailParts.join(" · ") } : {}),
-        };
-      })
-      .sort((a, b) => {
-        if (a.warn !== b.warn) return a.warn ? -1 : 1;
-        if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
-        return 0;
-      });
-    const pickedComparison = await vscode.window.showQuickPick(switchItems, {
-      title: t("Select File in Multi-File Diff ({0} files)", switchItems.length),
-      placeHolder: t("Select a file to inspect or reopen its encoding without leaving the diff view."),
-    });
-    if (pickedComparison) {
-      await inspectActiveFile(pickedComparison.comparison);
-    }
-    return;
+    return switchComparison(comparison, effectiveMultiDiffs);
   }
 
   if (selected.action === "openWorkingFile") {
@@ -237,26 +322,25 @@ export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison):
 
   if (selected.action === "candidate") {
     const selectedEncoding = selected.encoding;
-    if (selectedEncoding) {
-      if (comparison) {
-        const targets = candidateTargetsFor(comparison, resolutions, selectedEncoding);
-        if (targets.length > 0) {
-          await reopenComparisonManually(
-            comparison,
-            targets.map((uri) => ({ uri, encoding: selectedEncoding })),
-            true,
-            false,
-          );
-        }
-      } else {
-        const matchesRule = Boolean(match && sameEncoding(selectedEncoding, match.rule.encoding));
-        await reopenWithEncoding(
-          document,
-          selectedEncoding,
-          !matchesRule,
-          matchesRule ? "rule" : undefined,
+    if (!selectedEncoding) return;
+    if (comparison) {
+      const targets = candidateTargetsFor(comparison, resolutions, selectedEncoding);
+      if (targets.length > 0) {
+        await reopenComparisonManually(
+          comparison,
+          targets.map((uri) => ({ uri, encoding: selectedEncoding })),
+          true,
+          false,
         );
       }
+    } else {
+      const matchesRule = Boolean(match && sameEncoding(selectedEncoding, match.rule.encoding));
+      await reopenWithEncoding(
+        document,
+        selectedEncoding,
+        !matchesRule,
+        matchesRule ? "rule" : undefined,
+      );
     }
     return;
   }
@@ -280,66 +364,7 @@ export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison):
     return;
   }
   if (selected.action === "registerFile" || selected.action === "registerFolder") {
-    const registerTarget =
-      selected.action === "registerFile"
-        ? document.uri.scheme === "git"
-          ? document.uri
-          : fileUri
-        : vscode.Uri.file(path.dirname(fileUri.fsPath));
-    const saved = await vscode.commands.executeCommand(
-      selected.action === "registerFile" ? "autoEncoding.configureFile" : "autoEncoding.configureFolder",
-      registerTarget,
-    );
-    if (saved !== true) return;
-    clearWorkspaceRuleCache();
-    clearEncodingDetectionCache();
-    clearCleanFileEncodingInspections();
-    clearAutoReopenFailure();
-    const created =
-      resolveRule(document.uri) ??
-      (comparison
-        ? (resolveRule(comparison.modified) ?? resolveRule(comparison.original))
-        : undefined);
-    if (created) {
-      manualSides.delete(document.uri.toString());
-      if (comparison) {
-        await reopenComparisonToExpectation(comparison, created.rule.encoding);
-      } else {
-        await reopenWithExpectedEncoding(document, created);
-      }
-    }
-    return;
+    return registerRule(selected.action, document, fileUri, comparison);
   }
-  const currentEncoding = document.encoding;
-  const picked = await vscode.window.showQuickPick(
-    ENCODINGS.map((encoding) => ({
-      label: encoding.label,
-      description: sameEncoding(encoding.id, currentEncoding)
-        ? t("{0} · Current encoding", encoding.id)
-        : encoding.id,
-      encoding: encoding.id,
-    })),
-    {
-      title:
-        (selected.action === "original" || selected.action === "modified") && comparison
-          ? t("Select Encoding to Reopen {0} (no save)", sideName(comparison, selected.action))
-          : t("Select Encoding to Reopen (no save)"),
-      placeHolder: REOPEN_NOTE,
-    },
-  );
-  if (!picked) return;
-  if ((selected.action === "original" || selected.action === "modified") && comparison) {
-    await reopenComparisonManually(
-      comparison,
-      [{ uri: comparison[selected.action], encoding: picked.encoding }],
-      true,
-    );
-  } else if (comparison) {
-    const targets = [comparison.original, comparison.modified]
-      .filter((uri) => isReopenableScheme(uri.scheme))
-      .map((uri) => ({ uri, encoding: picked.encoding }));
-    await reopenComparisonManually(comparison, targets, true);
-  } else {
-    await reopenWithEncoding(document, picked.encoding, true);
-  }
+  return chooseEncoding(selected.action, document, comparison);
 }

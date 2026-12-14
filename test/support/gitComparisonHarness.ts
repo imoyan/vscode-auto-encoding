@@ -15,6 +15,7 @@ const bundle = bundleExtension(`
 export class Uri {
   public constructor(public scheme: string, public path: string, public query = "", public fragment = "") {}
   public get fsPath(): string { return this.path; }
+  public static parse(value: string): Uri { return Uri.file(value.slice("file://".length)); }
   public static file(value: string): Uri { return new Uri("file", normalizeFileFsPath(value)); }
   public with(change: { query?: string; fragment?: string }): Uri {
     return new Uri(this.scheme, this.path, change.query ?? this.query, change.fragment ?? this.fragment);
@@ -96,6 +97,7 @@ export async function harness(t: TestContext, options: { rule?: string; autoReop
   let tab: { input: unknown; label: string; isPreview: boolean } | undefined;
   let extraTabs: Array<{ input: unknown; label: string; isPreview: boolean }> = [];
   const hooks: {
+    gitApi?: unknown;
     onOpen?: () => void;
     onShowDoc?: (doc: Doc) => void;
     command?: (args: unknown[]) => unknown;
@@ -104,7 +106,9 @@ export async function harness(t: TestContext, options: { rule?: string; autoReop
     Uri, TabInputText, TabInputTextDiff, FileType: { File: 1 }, ThemeColor: class { constructor(public id: string) {} },
     EventEmitter: class { public event = () => undefined; public fire(): void {} },
     DiagnosticSeverity: { Warning: 1 }, Diagnostic: class {},
+    extensions: { getExtension: () => ({ activate: async () => ({ getAPI: () => hooks.gitApi }) }) },
     workspace: {
+      isTrusted: true,
       textDocuments: documents,
       getWorkspaceFolder: (uri: Uri) => normalizeFileFsPath(uri.path).startsWith(folder.uri.path) ? folder : undefined,
       getConfiguration: (section: string) => ({

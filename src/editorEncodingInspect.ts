@@ -1,3 +1,4 @@
+import { openSnapshot, snapshotChoice, snapshotPlan } from "./editorEncodingSnapshot.js";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
@@ -321,17 +322,26 @@ export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison):
     void vscode.window.showInformationMessage(t("Open a file to inspect its encoding."));
     return;
   }
+  const snapshot = snapshotPlan(document.uri, comparison);
   const sides = comparison ? [comparison.original, comparison.modified] : [document.uri];
   if (!sides.some((uri) => isReopenableScheme(uri.scheme))) {
+    if (snapshot) {
+      const choice = await vscode.window.showQuickPick([snapshotChoice(snapshot)], {
+        title: t("Agent Snapshot Encoding"),
+      });
+      if (choice) await openSnapshot(snapshot);
+      return;
+    }
     void vscode.window.showInformationMessage(
       t("This view has no working file or Git version to reopen. Open the working file to set a folder encoding."),
     );
     return;
   }
   const { selected, match, resolutions, fileUri, iso2022JpConvertUri } =
-    await pickInspectionAction(document, comparison, effectiveMultiDiffs);
+    await pickInspectionAction(document, comparison, effectiveMultiDiffs, snapshot);
   if (!selected) return;
 
+  if (selected.action === "snapshot" && snapshot) return openSnapshot(snapshot);
   if (selected.action === "switchComparison" && comparison) {
     return switchComparison(comparison, effectiveMultiDiffs);
   }

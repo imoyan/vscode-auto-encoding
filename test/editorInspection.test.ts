@@ -249,7 +249,10 @@ test("in-place Git side alignment refreshes the comparison status bar when the w
   await openStarted;
   h.events.get("tabs")?.fire({});
   h.events.get("active")?.fire({ document: fileDoc });
-  await h.settle(20);
+  await h.waitFor(
+    () => h.status.text.startsWith("$(warning) Left (Git): UTF-8"),
+    "comparison status before releasing the pending Git reopen",
+  );
   assert.equal(
     h.status.text,
     "$(warning) Left (Git): UTF-8 / Right (Working): Shift JIS / CP932",
@@ -257,7 +260,10 @@ test("in-place Git side alignment refreshes the comparison status bar when the w
 
   releaseOpen?.();
   await h.waitFor(() => gitDoc.encoding === "shiftjis", "git side reopened as shiftjis");
-  await h.settle(40);
+  await h.waitFor(
+    () => h.status.text.startsWith("$(symbol-text) Left (Git): Shift JIS"),
+    "comparison status after Git alignment",
+  );
   assert.equal(
     h.status.text,
     "$(symbol-text) Left (Git): Shift JIS / CP932 / Right (Working): Shift JIS / CP932",
@@ -315,7 +321,10 @@ test("Agents Window Changes view with mixed encodings aligns without warning toa
       eucFile.encoding === "eucjp",
     "mixed-encoding Agents Window Changes pairs aligned despite autoReopen=false",
   );
-  await h.settle(50);
+  await h.waitFor(
+    () => h.diagnosticsFor("tied.dat").length > 0 && h.status.text.includes("+1 warning"),
+    "tied.dat diagnostic and multi-diff warning summary",
+  );
 
   assert.equal(tiedGit.encoding, "utf8");
   assert.equal(tiedFile.encoding, "utf8");

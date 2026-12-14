@@ -10,12 +10,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
 
-type Runtime = typeof import("../src/extension.js") & typeof import("../src/editorEncoding.js");
+type Runtime = Pick<typeof import("../src/editorEncodingBytes.js"), "decodeCandidates"> &
+  typeof import("../src/extension.js") & typeof import("../src/editorEncoding.js");
 type Listener = (value: unknown) => unknown;
 
 const bundle = build({
   stdin: {
-    contents: 'export { activate } from "./src/extension.ts"; export { inspectActiveFile, currentFileInspection, isManualEncodingOverride } from "./src/editorEncoding.ts";',
+    contents: 'export { decodeCandidates } from "./src/editorEncodingBytes.ts"; export { activate } from "./src/extension.ts"; export { inspectActiveFile, currentFileInspection, isManualEncodingOverride } from "./src/editorEncoding.ts";',
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -635,6 +636,27 @@ async function harness(t: TestContext, files: Record<string, Uint8Array>) {
     settle,
   };
 }
+
+test("candidate decoding strips only the requested UTF-8 BOM and skips failed codecs in order", async (t) => {
+  const h = await harness(t, {});
+  const calls: string[] = [];
+  h.setDecodeOverride(async (bytes, { encoding }) => {
+    calls.push(encoding);
+    if (encoding === "shiftjis") throw new Error("decode failed");
+    return Buffer.from(bytes).toString("hex");
+  });
+  const bytes = Uint8Array.of(0xef, 0xbb, 0xbf, 65);
+  const decoded = await h.runtime.decodeCandidates(bytes, ["UTF8BOM", "shiftjis", "utf8"]);
+  assert.deepEqual(calls, ["utf8", "shiftjis", "utf8"]);
+  assert.deepEqual(Array.from(decoded, ({ encoding, text }) => [encoding, text]), [
+    ["UTF8BOM", "41"],
+    ["utf8", "efbbbf41"],
+  ]);
+  const empty = await h.runtime.decodeCandidates(bytes.subarray(0, 3), ["utf8bom"]);
+  assert.equal(empty[0]?.text, "");
+  const plain = await h.runtime.decodeCandidates(bytes.subarray(3), ["utf8bom"]);
+  assert.equal(plain[0]?.text, "41");
+});
 
 test("when autoReopen=false, unconfigured unambiguous Shift JIS shows warning, diagnostics, and 1-button reopen on visible open", async (t) => {
   const h = await harness(t, { "legacy.txt": SJIS_JA });

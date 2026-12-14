@@ -24,7 +24,8 @@ import {
   sameEncoding,
   uniqueCandidates,
 } from "./editorEncodingState.js";
-import { currentFileInspection, currentSideResolution } from "./editorEncodingDetection.js";
+import { currentSideResolution } from "./editorEncodingComparison.js";
+import { currentFileInspection } from "./editorEncodingDetection.js";
 
 /** Builds a warning diagnostic for workspace files whose open encoding or saved bytes mismatch. */
 export function diagnosticFor(document: vscode.TextDocument): vscode.Diagnostic | undefined {

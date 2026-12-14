@@ -342,7 +342,7 @@ export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison):
     return;
   }
   const { selected, match, resolutions, fileUri, iso2022JpConvertUri } =
-    await pickInspectionAction(document, comparison, effectiveMultiDiffs, { snapshot, local: !!local });
+    await pickInspectionAction(document, comparison, effectiveMultiDiffs, { snapshot, canPreviewLocalSnapshot: !!local });
   if (!selected) return;
 
   if (selected.action === "localSnapshot" && local) return previewLocalSnapshot(local);

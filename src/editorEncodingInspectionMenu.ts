@@ -187,7 +187,7 @@ export async function pickInspectionAction(
   document: vscode.TextDocument,
   comparison: ActiveComparison | undefined,
   effectiveMultiDiffs: readonly ActiveComparison[],
-  options: { snapshot?: SnapshotPlan; local: boolean },
+  options: { snapshot?: SnapshotPlan; canPreviewLocalSnapshot: boolean },
 ) {
   const details = await describeDocumentLineEndings(document);
   const resolutions = comparison
@@ -262,7 +262,7 @@ export async function pickInspectionAction(
     : comparisonConversionTarget(comparison, resolutions);
   const choices: InspectChoice[] = [];
   if (options.snapshot) choices.push({ action: "snapshot", ...snapshotChoice(options.snapshot) });
-  if (options.local) choices.push(localChoice());
+  if (options.canPreviewLocalSnapshot) choices.push(localChoice());
   if (iso2022JpConvertUri) {
     const iso2022JpPreview = await iso2022JpPreviewFor(iso2022JpConvertUri);
     choices.push({

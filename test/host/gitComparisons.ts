@@ -354,6 +354,25 @@ async function verifyMultiDiff(
         tiedRight: visibleDocumentOf(mdTied)?.encoding,
       }),
   );
+  const trackedSettings = vscode.workspace.getConfiguration("autoEncoding", tracked.uri);
+  const savedRules = trackedSettings.get<unknown[]>("rules") ?? [];
+  const originalBytes = await vscode.workspace.fs.readFile(mdSjis);
+  try {
+    picks.push(
+      { title: "md-sjis.dat", label: "$(folder) Set Encoding Rule for This Folder" },
+      { title: "Encoding for tracked", label: "Shift JIS / CP932" },
+    );
+    await command("inspectActiveFile", mdSjisHead);
+    assert.equal(picks.length, 0);
+    const rules = vscode.workspace.getConfiguration("autoEncoding", tracked.uri)
+      .get<{ pattern: string; encoding: string }[]>("rules");
+    assert.ok(rules?.some((rule) => rule.pattern === "**" && rule.encoding === "shiftjis"));
+    assert.equal(visibleDocumentOf(mdSjis)?.encoding, "shiftjis");
+    assert.equal(visibleDocumentOf(mdEucjp)?.encoding, "eucjp");
+    assert.deepEqual(await vscode.workspace.fs.readFile(mdSjis), originalBytes);
+  } finally {
+    await trackedSettings.update("rules", savedRules, vscode.ConfigurationTarget.WorkspaceFolder);
+  }
   const multiDiffTabInput = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
   assert.ok(
     multiDiffTabInput && typeof multiDiffTabInput === "object" && "textDiffs" in multiDiffTabInput,

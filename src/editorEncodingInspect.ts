@@ -1,8 +1,8 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { t } from "./l10n.js";
-import { ENCODINGS } from "./rules.js";
-import { resolveRule, fileUriForResource, clearWorkspaceRuleCache } from "./workspaceRules.js";
+import { ENCODINGS, findFolderRegistration } from "./rules.js";
+import { resolveRule, fileUriForResource, clearWorkspaceRuleCache, getRules, relativePathFor } from "./workspaceRules.js";
 import {
   type ActiveComparison,
   clearAutoReopenFailure,
@@ -25,6 +25,7 @@ import {
   visibleEmbeddedComparisons,
 } from "./editorEncodingComparisonViews.js";
 import { comparisonDisplayName, evaluateComparisonHealth } from "./editorEncodingComparisonStatus.js";
+import { resolveSingleSide } from "./editorEncodingComparison.js";
 import { inspectFileDocument } from "./editorEncodingDetection.js";
 import {
   reopenComparisonManually,
@@ -195,12 +196,45 @@ async function switchComparison(
   }
 }
 
+async function refreshFolderComparisons(
+  folder: vscode.Uri,
+  comparisons: readonly ActiveComparison[],
+): Promise<void> {
+  const workspace = vscode.workspace.getWorkspaceFolder(folder);
+  if (!workspace) return;
+  const saved = findFolderRegistration(getRules(workspace), relativePathFor(folder, workspace));
+  const seen = new Set<string>();
+  for (const comparison of comparisons) {
+    const items = [];
+    for (const uri of [comparison.original, comparison.modified]) {
+      if (!isReopenableScheme(uri.scheme) || seen.has(uri.toString())) continue;
+      seen.add(uri.toString());
+      const doc = findDocument(uri);
+      if (!doc || doc.isClosed || doc.isDirty) continue;
+      const relative = path.relative(folder.fsPath, fileUriForResource(uri).fsPath);
+      if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+      const match = resolveRule(uri);
+      if (match?.folder.uri.toString() !== workspace.uri.toString()) continue;
+      if (saved && match.rule.pattern !== saved.pattern) continue;
+      const side = await resolveSingleSide(uri);
+      if (!side.encoding || side.keepCurrentEncoding) continue;
+      if (sameEncoding(doc.encoding, side.encoding)) {
+        manualSides.delete(uri.toString());
+        continue;
+      }
+      items.push({ uri, encoding: side.encoding, basis: side.basis });
+    }
+    if (items.length) await reopenComparisonManually(comparison, items, false);
+  }
+}
+
 async function registerRule(
   action: "registerFile" | "registerFolder",
   document: vscode.TextDocument,
   fileUri: vscode.Uri,
-  comparison: ActiveComparison | undefined,
+  context: { comparison?: ActiveComparison; multiDiffs: readonly ActiveComparison[] },
 ): Promise<void> {
+  const { comparison, multiDiffs } = context;
   const registerTarget =
     action === "registerFile"
       ? document.uri.scheme === "git"
@@ -216,6 +250,13 @@ async function registerRule(
   clearEncodingDetectionCache();
   clearCleanFileEncodingInspections();
   clearAutoReopenFailure();
+  if (action === "registerFolder" && comparison) {
+    await refreshFolderComparisons(registerTarget, [
+      comparison,
+      ...loadedMultiDiffComparisons(multiDiffs, comparison),
+    ]);
+    return;
+  }
   const created =
     resolveRule(document.uri) ??
     (comparison
@@ -278,6 +319,13 @@ export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison):
   } = resolveInspectTarget(target, activeMultiDiffComparisons());
   if (!document) {
     void vscode.window.showInformationMessage(t("Open a file to inspect its encoding."));
+    return;
+  }
+  const sides = comparison ? [comparison.original, comparison.modified] : [document.uri];
+  if (!sides.some((uri) => isReopenableScheme(uri.scheme))) {
+    void vscode.window.showInformationMessage(
+      t("This view has no working file or Git version to reopen. Open the working file to set a folder encoding."),
+    );
     return;
   }
   const { selected, match, resolutions, fileUri, iso2022JpConvertUri } =
@@ -364,7 +412,7 @@ export async function inspectActiveFile(target?: vscode.Uri | ActiveComparison):
     return;
   }
   if (selected.action === "registerFile" || selected.action === "registerFolder") {
-    return registerRule(selected.action, document, fileUri, comparison);
+    return registerRule(selected.action, document, fileUri, { comparison, multiDiffs: effectiveMultiDiffs });
   }
   return chooseEncoding(selected.action, document, comparison);
 }

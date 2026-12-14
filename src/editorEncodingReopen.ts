@@ -4,14 +4,10 @@ import { isReopenableEncoding } from "./rules.js";
 import { type RuleMatch, configurationFor, fileUriForResource } from "./workspaceRules.js";
 import {
   DIRTY_MESSAGE,
-  MAX_MULTI_DIFF_ENTRIES,
   UNCONFIRMED_RULE_MESSAGE,
   type ActiveComparison,
   type EncodingBasis,
   type SideResolution,
-  activeComparison,
-  activeMultiDiffComparisons,
-  activeSingleGit,
   autoDetectedUris,
   beginOpeningDocument,
   clearAutoReopenFailure,
@@ -20,17 +16,23 @@ import {
   findDocument,
   guessedUris,
   hasAutoReopenFailed,
-  involves,
   isReopenableScheme,
   manualSides,
   markAutoReopenFailed,
   openingDocuments,
   pendingAlignHints,
-  sameComparison,
   sameEncoding,
   setBounded,
-  visibleEmbeddedComparisons,
 } from "./editorEncodingState.js";
+import {
+  MAX_MULTI_DIFF_ENTRIES,
+  activeComparison,
+  activeMultiDiffComparisons,
+  activeSingleGit,
+  involves,
+  sameComparison,
+  visibleEmbeddedComparisons,
+} from "./editorEncodingComparisonViews.js";
 import {
   canReopenWithDetectedEncoding,
   canReopenWithRule,

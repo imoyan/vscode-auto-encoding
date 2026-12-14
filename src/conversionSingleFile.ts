@@ -14,17 +14,19 @@ import {
   type ConversionSelection,
   confirmProtectedBackup,
   decodeSourcePreview,
-  findOpenDocumentEncoding,
   formatByteSize,
   formatLineEndingSummary,
   pickConversionPreset,
   pickSingleSourceEncoding,
   previewText,
   replacingBackupNotice,
-  resolveAutoSourceEncoding,
   skipReasonLabel,
-  vscodeCodec,
 } from "./conversionPrompts.js";
+import {
+  findOpenDocumentEncoding,
+  resolveAutoSourceEncoding,
+  vscodeCodec,
+} from "./conversionSource.js";
 
 /** Inspects a single local file and builds a confirmed conversion selection. */
 export async function selectSingleFileConversion(options: {

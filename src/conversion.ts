@@ -5,7 +5,6 @@ import {
   ConversionOperationGate,
   ConversionTargetWriteError,
   conversionBackupDisposition,
-  protectedConversionSession,
   writeConversionIfCurrent,
 } from "./conversionCore.js";
 import {
@@ -21,34 +20,23 @@ import {
 } from "./conversionBackup.js";
 import { selectConversion, type ConversionCandidate } from "./conversionSelection.js";
 import { restoreLastConversion } from "./conversionRecovery.js";
-import { prepareConversion, isDirty, hashBytes, reopenCleanDocument } from "./conversionResources.js";
+import {
+  prepareConversion,
+  isDirty,
+  hashBytes,
+  reopenCleanDocument,
+} from "./conversionResources.js";
 import { encodingInfo } from "./rules.js";
 import { PinnedLocalFile } from "./pinnedLocalFile.js";
 import { resolveRealPathWithin, resolveStandaloneRegularFile } from "./localPathSafety.js";
-
-interface ConversionCounts {
-  converted: number;
-  skippedChanged: number;
-  skippedDirty: number;
-  failed: number;
-}
-
-interface ConversionCompletion {
-  readonly message: string;
-  readonly backupSession: string;
-  readonly converted: boolean;
-  readonly recoveryRequiredPaths: readonly string[];
-  readonly backupManagementFailed: boolean;
-  readonly pointerRollbackFailed: boolean;
-}
-
-interface ConversionRunResult {
-  readonly counts: ConversionCounts;
-  readonly backupSession: string;
-  readonly recoveryRequiredPaths: readonly string[];
-  readonly backupManagementFailed: boolean;
-  readonly pointerRollbackFailed: boolean;
-}
+import {
+  type ConversionCounts,
+  type ConversionRunResult,
+  type ConversionCompletion,
+  describeConversion,
+  notifyConversionResult,
+  notifyProtectedConversion,
+} from "./conversionNotifications.js";
 
 interface PointerRollback {
   readonly state: vscode.Memento;
@@ -72,48 +60,7 @@ export class ConversionManager {
   ) {}
 
   public async notifyProtectedConversion(): Promise<void> {
-    const state = activeConversionState(this.context);
-    const stored = protectedConversionSession(
-      state.get<unknown>(LAST_BACKUP_KEY),
-      state.get<unknown>(PROTECTED_BACKUP_KEY),
-    );
-    if (!stored) {
-      return;
-    }
-    let sessionUri: vscode.Uri;
-    try {
-      sessionUri = vscode.Uri.parse(stored);
-    } catch {
-      void vscode.window.showWarningMessage(
-        t("The previous conversion may not have completed, and the backup location could not be verified."),
-      );
-      return;
-    }
-    if (!(await isConversionBackupSession(this.context.globalStorageUri, sessionUri))) {
-      void vscode.window.showWarningMessage(
-        t("The previous conversion may not have completed, and the backup location is invalid."),
-      );
-      return;
-    }
-    try {
-      const stat = await vscode.workspace.fs.stat(sessionUri);
-      if (stat.type !== vscode.FileType.Directory) {
-        throw new Error("not a directory");
-      }
-    } catch {
-      void vscode.window.showWarningMessage(
-        t("The previous conversion may not have completed, and the backup at {0} could not be accessed.", sessionUri.fsPath),
-      );
-      return;
-    }
-    const action = t("Review Restore");
-    const selected = await vscode.window.showWarningMessage(
-      t("The previous conversion may not have completed. Backup: {0}", sessionUri.fsPath),
-      action,
-    );
-    if (selected === action) {
-      await this.undoBackupSession(stored);
-    }
+    await notifyProtectedConversion(this.context, (session) => this.undoBackupSession(session));
   }
 
   public async convertFolder(
@@ -141,50 +88,11 @@ export class ConversionManager {
     if (!completion) {
       return false;
     }
-    if (completion.pointerRollbackFailed) {
-      const action = t("Undo");
-      const expectedSession = this.undoTarget();
-      const warning = expectedSession
-        ? vscode.window.showWarningMessage(completion.message, action)
-        : vscode.window.showWarningMessage(completion.message);
-      void warning.then(
-        (result) => {
-          if (result === action && expectedSession) {
-            void this.undoBackupSession(expectedSession);
-          }
-        },
-        () => undefined,
-      );
-      return false;
-    }
-    const action =
-      completion.recoveryRequiredPaths.length > 0
-        ? t("Try Restoring from Backup")
-        : t("Undo");
-    const notification =
-      completion.recoveryRequiredPaths.length > 0
-        ? vscode.window.showWarningMessage(
-            `${completion.message}\n\n` +
-              t(
-                "{0} failed both writing and immediate recovery. Backup data is preserved at {1}.",
-                completion.recoveryRequiredPaths.join(", "),
-                vscode.Uri.parse(completion.backupSession).fsPath,
-              ),
-            { modal: true },
-            action,
-          )
-        : completion.backupManagementFailed
-          ? vscode.window.showWarningMessage(completion.message, action)
-          : vscode.window.showInformationMessage(completion.message, action);
-    void notification.then(
-      (result) => {
-        if (result === action) {
-          void this.undoBackupSession(completion.backupSession);
-        }
-      },
-      () => undefined,
+    return notifyConversionResult(
+      completion,
+      () => this.undoTarget(),
+      (session) => this.undoBackupSession(session),
     );
-    return completion.converted;
   }
 
   private async convertExclusive(
@@ -207,75 +115,10 @@ export class ConversionManager {
       targetEncoding,
       targetLineEnding,
     );
-    const counts = conversion.counts;
-    if (
-      counts.converted === 0 &&
-      conversion.recoveryRequiredPaths.length === 0 &&
-      conversion.pointerRollbackFailed
-    ) {
-      const previous = this.pendingPointerRollback?.previousSession;
-      return {
-        message:
-          t(
-            "Conversion failed. Changed: {0}, Unsaved: {1}, Failed: {2}. Could not save backup metadata.",
-            counts.skippedChanged,
-            counts.skippedDirty,
-            counts.failed,
-          ) +
-          (previous
-            ? ` ${t("Undo will target the previous conversion. Previous backup is preserved at {0}.", vscode.Uri.parse(previous).fsPath)}`
-            : ""),
-        backupSession: conversion.backupSession,
-        converted: false,
-        recoveryRequiredPaths: [],
-        backupManagementFailed: true,
-        pointerRollbackFailed: true,
-      };
+    if (conversion.counts.converted > 0 || conversion.recoveryRequiredPaths.length > 0) {
+      this.onFilesChanged();
     }
-    if (counts.converted === 0 && conversion.recoveryRequiredPaths.length === 0) {
-      void vscode.window.showWarningMessage(
-        t(
-          "Conversion failed. Changed: {0}, Unsaved: {1}, Failed: {2}.",
-          counts.skippedChanged,
-          counts.skippedDirty,
-          counts.failed,
-        ),
-      );
-      return undefined;
-    }
-    this.onFilesChanged();
-    const convertedSummary =
-      targetEncoding === "auto" && targetLineEnding
-        ? t(
-            "Converted line endings to {0} in {1} file(s).",
-            targetLineEnding.toUpperCase(),
-            counts.converted,
-          )
-        : targetLineEnding
-          ? t(
-              "Converted {0} file(s) to {1} ({2}).",
-              counts.converted,
-              encodingInfo(targetEncoding).label,
-              targetLineEnding.toUpperCase(),
-            )
-          : t(
-              "Converted {0} file(s) to {1}.",
-              counts.converted,
-              encodingInfo(targetEncoding).label,
-            );
-    return {
-      message:
-        convertedSummary +
-        skippedSummary(counts) +
-        (conversion.backupManagementFailed
-          ? ` ${t("Could not save backup metadata. Backup data is preserved; please verify restore target.")}`
-          : ""),
-      backupSession: conversion.backupSession,
-      converted: counts.converted > 0,
-      recoveryRequiredPaths: conversion.recoveryRequiredPaths,
-      backupManagementFailed: conversion.backupManagementFailed,
-      pointerRollbackFailed: false,
-    };
+    return describeConversion(conversion, selection, this.pendingPointerRollback?.previousSession);
   }
 
   public async undoLastConversion(): Promise<boolean> {
@@ -623,18 +466,4 @@ async function candidatePathIsCurrent(candidate: ConversionCandidate): Promise<b
     resolvedPath !== undefined &&
     vscode.Uri.file(resolvedPath).toString() === candidate.writeUri.toString()
   );
-}
-
-function skippedSummary(counts: ConversionCounts): string {
-  const messages: string[] = [];
-  if (counts.skippedChanged > 0) {
-    messages.push(t("changed {0}", counts.skippedChanged));
-  }
-  if (counts.skippedDirty > 0) {
-    messages.push(t("unsaved {0}", counts.skippedDirty));
-  }
-  if (counts.failed > 0) {
-    messages.push(t("failed {0}", counts.failed));
-  }
-  return messages.length > 0 ? ` ${t("Skipped: {0}.", messages.join(", "))}` : "";
 }

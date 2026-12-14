@@ -14,10 +14,9 @@ import {
   type ConversionCandidate,
   formatLineEndingSummary,
   previewText,
-  resolveAutoSourceEncoding,
   skipReasonLabel,
-  vscodeCodec,
 } from "./conversionPrompts.js";
+import { resolveAutoSourceEncoding, vscodeCodec } from "./conversionSource.js";
 
 export interface FolderScanResult {
   readonly candidates: ConversionCandidate[];

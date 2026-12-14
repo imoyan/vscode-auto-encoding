@@ -915,6 +915,20 @@ test("background opens never inspect, auto-reopen, toast, or create diagnostics 
   assert.equal(decodeCalls, 0);
 });
 
+test("open warnings are deduplicated per file until that document closes", async (t) => {
+  const h = await harness(t, { "first.txt": SJIS_JA, "second.txt": SJIS_JA });
+  h.config.set("autoReopen", false);
+  const first = await h.openVisible("first.txt", "utf8", () => h.warnings.length === 1);
+  await h.fireFileChange("first.txt");
+  assert.equal(h.warnings.length, 1);
+  const second = await h.openVisible("second.txt", "utf8", () => h.warnings.length === 2);
+  await h.closeDoc(first);
+  await h.showExistingInEditor(second);
+  assert.equal(h.warnings.length, 2);
+  await h.openVisible("first.txt", "utf8", () => h.warnings.length === 3);
+  assert.equal(h.warnings.length, 3);
+});
+
 test("delayed fileChange after save preserves baseline, avoids duplicate warning toasts, and re-inspects external changes", async (t) => {
   const h = await harness(t, { "has-fffd.md": UTF8_WITH_REPLACEMENT, "watch.txt": SJIS_JA });
 

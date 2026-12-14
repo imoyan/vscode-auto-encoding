@@ -1,8 +1,6 @@
 export {
   type FileEncodingInspection,
   UNCONFIRMED_RULE_MESSAGE,
-  activeComparisonDocument,
-  activeComparisonDocuments,
   clearAutoReopenFailure,
   clearCleanFileEncodingInspections,
   clearEncodingDetectionCache,
@@ -12,13 +10,17 @@ export {
   forgetManualEncoding,
   hasAutoReopenFailed,
   isDocumentEncodingMatch,
-  isInActiveComparison,
   isManualEncodingOverride,
   isOpeningDocument,
   isUriLike,
   markAutoReopenFailed,
   waitForOpeningDocument,
 } from "./editorEncodingState.js";
+export {
+  activeComparisonDocument,
+  activeComparisonDocuments,
+  isInActiveComparison,
+} from "./editorEncodingComparisonViews.js";
 
 export {
   canReopenWithDetectedEncoding,

@@ -171,6 +171,14 @@ function describeBasisTitle(options: {
   return t("Encoding rule: none");
 }
 
+function inspectionFileUri(uri: vscode.Uri, comparison: ActiveComparison | undefined): vscode.Uri {
+  if (!comparison || isReopenableScheme(uri.scheme)) return fileUriForResource(uri);
+  const paired = [comparison.modified, comparison.original].find((side) =>
+    isReopenableScheme(side.scheme),
+  );
+  return paired ? fileUriForResource(paired) : uri;
+}
+
 export async function pickInspectionAction(
   document: vscode.TextDocument,
   comparison: ActiveComparison | undefined,
@@ -186,7 +194,7 @@ export async function pickInspectionAction(
   const match =
     resolveRule(document.uri) ??
     (comparison ? (resolveRule(comparison.modified) ?? resolveRule(comparison.original)) : undefined);
-  const fileUri = fileUriForResource(document.uri);
+  const fileUri = inspectionFileUri(document.uri, comparison);
   const name = comparison
     ? comparisonDisplayName(comparison)
     : path.basename(fileUri.fsPath || fileUri.path || document.fileName);
@@ -288,6 +296,11 @@ function comparisonConversionTarget(
   return undefined;
 }
 
+function hasVirtualSide(comparison: ActiveComparison): boolean {
+  return !isReopenableScheme(comparison.original.scheme) ||
+    !isReopenableScheme(comparison.modified.scheme);
+}
+
 function addReopenChoices(choices: InspectChoice[], options: {
   readonly document: vscode.TextDocument;
   readonly comparison: ActiveComparison | undefined;
@@ -331,30 +344,25 @@ function addReopenChoices(choices: InspectChoice[], options: {
       ...(ranked?.preview ? { detail: ranked.preview } : {}),
     });
   }
+  let description = t("Display only");
+  if (comparison) {
+    description = hasVirtualSide(comparison)
+      ? t("Working / Git side only · keep diff view")
+      : t("Both sides · keep diff view");
+  }
   if (mismatched) {
     choices.push({
       action: "expected",
       label: expectedActionLabel(resolutions, match),
-      description: comparison
-        ? resolutions.some((res) => res.keepCurrentEncoding)
-          ? t("Keep diff view (no save)")
-          : t("Both sides · keep diff view")
-        : t("Display only"),
+      description: comparison && !hasVirtualSide(comparison) && resolutions.some((res) => res.keepCurrentEncoding)
+        ? t("Keep diff view (no save)")
+        : description,
     });
   }
-  const hasVirtualComparisonSide = Boolean(
-    comparison &&
-      (!isReopenableScheme(comparison.original.scheme) ||
-        !isReopenableScheme(comparison.modified.scheme)),
-  );
   choices.push({
     action: "choose",
     label: t("$(symbol-text) Reopen with Another Encoding (no save)"),
-    description: comparison
-      ? hasVirtualComparisonSide
-        ? t("Working / Git side only · keep diff view")
-        : t("Both sides · keep diff view")
-      : t("Display only"),
+    description,
   });
 }
 
@@ -402,6 +410,9 @@ function addFileChoices(choices: InspectChoice[], options: {
         action: "registerFolder",
         label: t("$(folder) Set Encoding Rule for This Folder"),
         description: t("Applies to files under this folder and Git comparisons"),
+        detail: comparison && hasVirtualSide(comparison)
+          ? t("Only working files and Git versions can be reopened. Virtual snapshots stay unchanged.")
+          : undefined,
       },
     );
   }

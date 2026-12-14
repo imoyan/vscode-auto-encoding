@@ -273,3 +273,26 @@ test("updating a shadowed file rule reports the effective rule without reorderin
   ]);
   assert.match(h.messages.at(-1) ?? "", /one\.txt.*UTF-8 with BOM.*\*\*\/\*.*Shift JIS/);
 });
+
+test("updating a folder lifts it above a parent default without changing other folders", async (t) => {
+  const h = await harness(t, { "legacy/a.dat": "a", "other/b.dat": "b" });
+  h.config.set("rules", [
+    { pattern: "**/*", encoding: "utf8" },
+    { pattern: "legacy/**", encoding: "eucjp" },
+  ]);
+  h.picks.push((items: Record<string, unknown>[]) => items.find((item) => item.encoding === "shiftjis"));
+  await h.command("configureFolder", h.uri("legacy"));
+  h.config.set("explorerBadges", "all");
+  assert.equal(h.badge("legacy/a.dat")?.badge, "SJ");
+  assert.equal(h.badge("other/b.dat")?.badge, "U8");
+});
+
+test("registering a parent folder keeps an existing child folder exception", async (t) => {
+  const h = await harness(t, { "src/legacy/a.dat": "a", "src/b.dat": "b" });
+  h.config.set("rules", [{ pattern: "src/legacy/**", encoding: "shiftjis" }]);
+  h.picks.push((items: Record<string, unknown>[]) => items.find((item) => item.encoding === "utf8"));
+  await h.command("configureFolder", h.uri("src"));
+  h.config.set("explorerBadges", "all");
+  assert.equal(h.badge("src/legacy/a.dat")?.badge, "SJ");
+  assert.equal(h.badge("src/b.dat")?.badge, "U8");
+});

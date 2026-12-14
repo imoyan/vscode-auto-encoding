@@ -1,4 +1,6 @@
 {
+  "This view has no working file or Git version to reopen. Open the working file to set a folder encoding.": "この画面には開き直せる作業ファイルや Git 履歴がありません。フォルダーの文字コードを設定するには、作業ファイルを開いてください。",
+  "Only working files and Git versions can be reopened. Virtual snapshots stay unchanged.": "作業ファイルと Git の履歴だけを開き直します。仮想スナップショットの表示は変わりません。",
   "The previous conversion may not have completed, and the backup location could not be verified.": "前回の変換が完了していない可能性がありますが、退避データの保存場所を確認できません。",
   "The previous conversion may not have completed, and the backup location is invalid.": "前回の変換が完了していない可能性がありますが、退避データの保存場所が不正です。",
   "The previous conversion may not have completed, and the backup at {0} could not be accessed.": "前回の変換が完了していない可能性がありますが、退避データ {0} を確認できません。",

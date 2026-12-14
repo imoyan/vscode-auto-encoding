@@ -7,6 +7,7 @@ import {
   encodingInfo,
   findFileRegistration,
   findFolderRegistration,
+  type EncodingRule,
   findMatchingRule,
   patternForFile,
   patternForFolder,
@@ -168,6 +169,27 @@ async function pickRule(target: RuleTarget): Promise<RuleChoice | undefined> {
   });
 }
 
+function folderPrefix(pattern: string): string | undefined {
+  const suffix = pattern.endsWith("**/*") ? "**/*" : "**";
+  if (pattern === suffix) return "";
+  if (!pattern.endsWith(`/${suffix}`)) return undefined;
+  const prefix = pattern.slice(0, -suffix.length);
+  return process.platform === "linux" ? prefix : prefix.toLowerCase();
+}
+
+function folderPosition(rules: readonly EncodingRule[], pattern: string, index: number): number {
+  const prefix = folderPrefix(pattern);
+  if (prefix === undefined) return Math.max(index, 0);
+  let position = Math.max(index, 0);
+  for (const [i, rule] of rules.entries()) {
+    const other = folderPrefix(rule.pattern);
+    if (other === undefined || other === prefix) continue;
+    if (prefix.startsWith(other)) return index < 0 ? position : Math.min(i, index);
+    if (index < 0 && other.startsWith(prefix)) position = i + 1;
+  }
+  return position;
+}
+
 async function saveRuleChoice(target: RuleTarget, choice: RuleChoice): Promise<void> {
   const { folder, normalizedRelativePath, pattern, findRegistration } = target;
   const rules = [...getRules(folder, true)];
@@ -175,10 +197,13 @@ async function saveRuleChoice(target: RuleTarget, choice: RuleChoice): Promise<v
   if (choice.action === "remove") {
     if (!existing) return;
     rules.splice(rules.indexOf(existing), 1);
-  } else if (existing) {
-    rules[rules.indexOf(existing)] = { ...existing, encoding: choice.encoding };
   } else {
-    rules.unshift({ pattern, encoding: choice.encoding });
+    const index = existing ? rules.indexOf(existing) : -1;
+    const position = target.fileOnly
+      ? Math.max(index, 0)
+      : folderPosition(rules, pattern, index);
+    if (existing) rules.splice(index, 1);
+    rules.splice(position, 0, { pattern: existing?.pattern ?? pattern, encoding: choice.encoding });
   }
   sanitizeRules(rules);
   await configurationFor(folder.uri).update(

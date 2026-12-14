@@ -64,7 +64,8 @@ try {
   await fs.writeFile(path.join(tracked, "sjis-auto-commit.dat"), shiftJisHead);
   await fs.writeFile(path.join(tracked, "sjis-deleted.dat"), shiftJisHead);
   await fs.writeFile(path.join(tracked, "md-utf8.dat"), Buffer.from("日本語\n", "utf8"));
-  await fs.writeFile(path.join(tracked, "md-sjis.dat"), shiftJisHead);
+  await fs.mkdir(path.join(tracked, "legacy"));
+  await fs.writeFile(path.join(tracked, "legacy", "md-sjis.dat"), shiftJisHead);
   await fs.writeFile(path.join(tracked, "md-eucjp.dat"), eucJpHead);
   await fs.writeFile(path.join(tracked, "md-tied.dat"), tiedKanjiHead);
   const scmFixtures = [
@@ -95,7 +96,7 @@ try {
       "sjis-auto-commit.dat",
       "sjis-deleted.dat",
       "md-utf8.dat",
-      "md-sjis.dat",
+      "legacy/md-sjis.dat",
       "md-eucjp.dat",
       "md-tied.dat",
       ...scmFixtures.map(([name]) => name),

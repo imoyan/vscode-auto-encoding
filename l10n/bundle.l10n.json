@@ -1,4 +1,6 @@
 {
+  "This view has no working file or Git version to reopen. Open the working file to set a folder encoding.": "This view has no working file or Git version to reopen. Open the working file to set a folder encoding.",
+  "Only working files and Git versions can be reopened. Virtual snapshots stay unchanged.": "Only working files and Git versions can be reopened. Virtual snapshots stay unchanged.",
   "The previous conversion may not have completed, and the backup location could not be verified.": "The previous conversion may not have completed, and the backup location could not be verified.",
   "The previous conversion may not have completed, and the backup location is invalid.": "The previous conversion may not have completed, and the backup location is invalid.",
   "The previous conversion may not have completed, and the backup at {0} could not be accessed.": "The previous conversion may not have completed, and the backup at {0} could not be accessed.",

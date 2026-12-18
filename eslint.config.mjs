@@ -21,7 +21,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["src/**/*.ts", "test/**/*.ts", "tools/**/*.ts", "tools/**/*.mts", "tools/**/*.mjs"],
+    files: ["src/**/*.ts", "test/**/*.ts", "tools/**/*.ts", "tools/**/*.mts", "tools/**/*.mjs", "*.mjs"],
     rules: {
       "auto-encoding/no-suppression-comments": "error",
     },
@@ -39,11 +39,45 @@ export default tseslint.config(
     },
   },
   {
+    files: ["tools/**/*.mjs", "*.mjs"],
+    languageOptions: {
+      globals: {
+        console: "readonly",
+        process: "readonly",
+      },
+    },
+    rules: {
+      "auto-encoding/no-explicit-any": "error",
+    },
+  },
+  {
     files: ["src/**/*.ts"],
     rules: {
       "auto-encoding/no-non-null-assertion": "error",
       "auto-encoding/no-double-assertion": "error",
       "auto-encoding/no-internal-comments": "error",
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            { name: "@eslint/js", message: "Do not import devDependencies from src/." },
+            { name: "@types/node", message: "Do not import devDependencies from src/." },
+            { name: "@types/vscode", message: "Do not import devDependencies from src/." },
+            { name: "@vscode/vsce", message: "Do not import devDependencies from src/." },
+            { name: "esbuild", message: "Do not import devDependencies from src/." },
+            { name: "eslint", message: "Do not import devDependencies from src/." },
+            { name: "tsx", message: "Do not import devDependencies from src/." },
+            { name: "typescript", message: "Do not import devDependencies from src/." },
+            { name: "typescript-eslint", message: "Do not import devDependencies from src/." },
+          ],
+          patterns: [
+            {
+              group: ["../test/**", "../tools/**", "../../test/**", "../../tools/**"],
+              message: "src/ must not import test/ or tools/ modules.",
+            },
+          ],
+        },
+      ],
     },
   },
 );

@@ -18,11 +18,21 @@ jobs:
     name: Verify & Package VSIX (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      run_extension: ${{ steps.scope.outputs.run_extension }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Classify changed files
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/ci_scope.py
+      - name: Test CI scope classification
+        run: python3 -m unittest discover -s tools -p 'test_ci_scope.py'
       - name: Test gitleaks check boundary
         run: python3 -m unittest discover -s tools -p 'test_check_gitleaks.py'
       - name: Test actionlint check boundary
@@ -73,6 +83,8 @@ jobs:
 
   extension-host:
     name: VS Code Extension Host (macOS)
+    needs: verify
+    if: needs.verify.outputs.run_extension == 'true'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -95,6 +107,8 @@ jobs:
 
   verify-windows:
     name: Verify & Package VSIX (Windows)
+    needs: verify
+    if: needs.verify.outputs.run_extension == 'true'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

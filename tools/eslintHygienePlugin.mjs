@@ -1,6 +1,7 @@
 const SUPPRESSION_COMMENT_PATTERN =
   /^\s*(?:\*+\s*)?(?:eslint-disable(?:-next-line|-line)?(?=$|\s|--)|@ts-(?:ignore|expect-error|nocheck)(?=$|[^a-zA-Z0-9_-]))/mu;
-const THIRD_PARTY_ATTRIBUTION_PATTERN = /(?:^|\s)(?:Source:|License:|@license\b)/mu;
+const THIRD_PARTY_ATTRIBUTION_PATTERN =
+  /^\s*\*?\s*(?:@license\b|(?:Source|License):\s*(?:https?:\/\/|SPDX-License-Identifier:|MIT\b|Apache-2\.0\b|ISC\b|BSD\b))/mu;
 const TRIPLE_SLASH_REFERENCE_PATTERN = /^\/\s*<reference\b/u;
 
 const PUBLIC_MEMBER_TYPES = new Set([

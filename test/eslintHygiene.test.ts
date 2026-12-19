@@ -119,3 +119,26 @@ test("rejects internal comments and non-exported JSDoc in src/ while allowing ex
     [],
   );
 });
+
+test("rejects fake Source: bypass comments and src imports of test/tools/devDependencies", async () => {
+  const fakeAttribution = await lintSnippet(
+    SRC_FILE_PATH,
+    "// internal note mentioning Source: nowhere\nexport const x = 1;\n",
+  );
+  assert.ok(
+    fakeAttribution.some((m) => m.ruleId === "auto-encoding/no-internal-comments"),
+    `Expected fake Source: comment to be rejected, got: ${JSON.stringify(fakeAttribution)}`,
+  );
+
+  for (const snippet of [
+    "import { x } from '../test/helpers';\nexport const y = x;\n",
+    "import { x } from '../tools/packageVsix.mjs';\nexport const y = x;\n",
+    "import * as esbuild from 'esbuild';\nexport const y = esbuild;\n",
+  ]) {
+    const messages = await lintSnippet(SRC_FILE_PATH, snippet);
+    assert.ok(
+      messages.some((m) => m.ruleId === "no-restricted-imports"),
+      `Expected no-restricted-imports for:\n${snippet}\ngot: ${JSON.stringify(messages)}`,
+    );
+  }
+});

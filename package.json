@@ -74,8 +74,8 @@
     "esbuild": "0.28.2",
     "eslint": "9.39.5",
     "tsx": "4.23.16",
-    "typescript": "5.9.3",
-    "typescript-eslint": "8.76.0"
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.77.0"
   },
   "overrides": {
     "@vscode/vsce": {

@@ -67,6 +67,46 @@ test("multi-diff tabs align loaded reopenable sides without calling vscode.diff 
   assert.equal(h.shownDocs.at(-1)?.doc.uri.toString(), secondFile.toString());
 });
 
+test("canceling a side picker keeps the diff focused and the next selection targets only the new file", async (t) => {
+  const h = await harness(t, { rule: "shiftjis" });
+  const original = h.doc(h.headUri, "shiftjis");
+  const working = h.doc(h.fileUri, "shiftjis");
+  h.show(h.headUri, h.fileUri);
+  const firstTab = h.vsc.window.tabGroups.activeTabGroup.activeTab;
+  const pickWorking = (items: Record<string, unknown>[]) => {
+    const actions = items.filter(({ action }) =>
+      action === "choose" || action === "original" || action === "modified",
+    );
+    assert.deepEqual(Array.from(actions, ({ action }) => action), ["choose", "original", "modified"]);
+    assert.equal(actions[0]?.description, "Both sides · keep diff view");
+    return actions[2];
+  };
+  h.picks.push(pickWorking, undefined);
+  await h.inspect();
+  assert.equal(h.shown.length, 2);
+  assert.ok(h.shown[1]?.items.some((item) => item.encoding === "eucjp"));
+  assert.equal(h.vsc.window.tabGroups.activeTabGroup.activeTab, firstTab);
+  assert.equal(h.vsc.window.activeTextEditor?.document, working);
+  assert.deepEqual(h.opened, []);
+  assert.deepEqual(h.shownDocs, []);
+  assert.deepEqual(h.commands, []);
+
+  const nextPath = path.join(h.root, "next.dat");
+  const nextGit = new Uri("git", nextPath, "ref=HEAD");
+  const nextFile = Uri.file(nextPath);
+  const nextOriginal = h.doc(nextGit, "shiftjis");
+  h.doc(nextFile, "shiftjis");
+  h.show(nextGit, nextFile);
+  h.picks.push(pickWorking, (items: Record<string, unknown>[]) => items.find((item) => item.encoding === "eucjp"));
+  await h.inspect();
+  assert.equal(h.shown.length, 4);
+  assert.deepEqual(h.opened, [{ uri: nextFile, encoding: "eucjp" }]);
+  assert.equal(original.encoding, "shiftjis");
+  assert.equal(working.encoding, "shiftjis");
+  assert.equal(nextOriginal.encoding, "shiftjis");
+  assert.deepEqual(h.errors, []);
+});
+
 test("embedded git diff views outside tabGroups align git and working file sides via hintUri without calling vscode.diff", async (t) => {
   const h = await harness(t);
   await writeFile(h.filePath, SJIS_JA);

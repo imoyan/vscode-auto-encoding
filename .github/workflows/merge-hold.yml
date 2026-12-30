@@ -1,0 +1,44 @@
+name: Merge hold
+run-name: "PR #${{ github.event.number }}｜保留ラベル確認"
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, labeled, unlabeled, edited, ready_for_review, auto_merge_enabled]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: merge-hold-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: 保留ラベル確認
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check live labels for pull requests with this head commit
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          retries: 2
+          script: |
+            const { number, head, base } = context.payload.pull_request
+            const pages = github.paginate.iterator(github.rest.pulls.list, {
+              ...context.repo, base: base.ref, state: 'open', per_page: 100,
+            })
+            let current = false
+            for await (const { data } of pages) {
+              for (const pr of data) {
+                if (pr.head.sha !== head.sha) continue
+                if (pr.number === number) current = true
+                if (pr.labels.some(label => label.name === '保留')) {
+                  core.setFailed(`PR #${pr.number} is on hold (保留). Wait for approval to remove the label.`)
+                  return
+                }
+              }
+            }
+            if (!current) {
+              core.setFailed('Cannot verify the pull request. Check its state and head commit.')
+            }

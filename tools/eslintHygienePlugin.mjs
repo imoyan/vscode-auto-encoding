@@ -1,20 +1,77 @@
 export const SUPPRESSION_COMMENT_PATTERN =
   /^\s*(?:\*+\s*)?(?:eslint-disable(?:-next-line|-line)?(?=$|\s|--)|@ts-(?:ignore|expect-error|nocheck)(?=$|[^a-zA-Z0-9_-]))/mu;
 const VALID_RULE_NAME_PATTERN = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(?:\/[a-z0-9][\w.-]*)*$/iu;
+const FORBIDDEN_ESLINT_SUPPRESSION_RULES = new Set([
+  "no-eval",
+  "no-implied-eval",
+  "no-new-func",
+  "no-script-url",
+  "no-unsafe-finally",
+  "no-unsafe-negation",
+  "no-unsafe-optional-chaining",
+  "no-restricted-globals",
+  "no-restricted-imports",
+  "no-restricted-properties",
+  "no-restricted-syntax",
+  "@typescript-eslint/no-explicit-any",
+  "@typescript-eslint/no-non-null-assertion",
+  "@typescript-eslint/no-unsafe-assignment",
+  "@typescript-eslint/no-unsafe-call",
+  "@typescript-eslint/no-unsafe-member-access",
+  "@typescript-eslint/no-unsafe-return",
+  "@typescript-eslint/no-unsafe-argument",
+  "@typescript-eslint/no-unsafe-function-type",
+  "@typescript-eslint/ban-ts-comment",
+  "@typescript-eslint/no-implied-eval",
+  "react/no-danger",
+  "react/no-danger-with-children",
+  "react-dom/no-dangerously-set-innerhtml",
+  "react-hooks/rules-of-hooks",
+]);
+const FORBIDDEN_ESLINT_SUPPRESSION_PREFIXES = [
+  "auto-encoding/",
+  "security/",
+  "security-node/",
+  "no-unsanitized/",
+  "hygiene/",
+];
 
-export function isAllowedSuppressionComment(value) {
-  const body = value.replace(/^\s*(?:\*\s*)?/u, "").trim();
-  const expectErrorMatch = /^@ts-expect-error(?:\s+--\s+(\S[\s\S]*)|\s+([\s\S]*))?$/u.exec(body);
+function isForbiddenEslintRule(rule) {
+  const lower = rule.toLowerCase();
+  if (FORBIDDEN_ESLINT_SUPPRESSION_RULES.has(lower)) return true;
+  return FORBIDDEN_ESLINT_SUPPRESSION_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+function normalizeCommentLines(value) {
+  return value
+    .replace(/\r\n?/gu, "\n")
+    .split("\n")
+    .map((line) => line.replace(/^\s*\*+\s*/u, "").trim())
+    .filter(Boolean);
+}
+
+function isAllowedSingleSuppressionDirective(line) {
+  const expectErrorMatch = /^@ts-expect-error(?:\s+--\s+(\S[\s\S]*)|\s+([\s\S]*))?$/u.exec(line);
   if (expectErrorMatch) {
     return Boolean(expectErrorMatch[1]?.trim());
   }
-  if (/@ts-(?:ignore|nocheck)\b/u.test(body)) return false;
-  const eslintMatch = /^eslint-disable-next-line\s+([\s\S]*)$/u.exec(body);
+  if (/@ts-(?:ignore|nocheck)\b/u.test(line)) return false;
+  const eslintMatch = /^eslint-disable-next-line\s+([\s\S]*)$/u.exec(line);
   if (!eslintMatch) return false;
   const sep = /^(.*?)\s+--\s+(\S[\s\S]*)$/su.exec(eslintMatch[1] ?? "");
   if (!sep) return false;
   const rules = (sep[1] ?? "").split(/[\s,]+/u).map((token) => token.trim()).filter(Boolean);
-  return rules.length > 0 && rules.every((rule) => VALID_RULE_NAME_PATTERN.test(rule));
+  return (
+    rules.length > 0 &&
+    rules.every((rule) => VALID_RULE_NAME_PATTERN.test(rule) && !isForbiddenEslintRule(rule))
+  );
+}
+
+export function isAllowedSuppressionComment(value) {
+  const directiveLines = normalizeCommentLines(value).filter((line) =>
+    SUPPRESSION_COMMENT_PATTERN.test(line),
+  );
+  return directiveLines.length > 0 && directiveLines.every(isAllowedSingleSuppressionDirective);
 }
 
 function isDoubleAssertionThroughUnknownOrAny(node) {

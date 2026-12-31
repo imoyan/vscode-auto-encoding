@@ -85,6 +85,22 @@ test("rejects blanket/unreasoned suppressions and @ts-ignore while allowing reas
       path: SRC_FILE_PATH,
       code: "// eslint-disable-next-line auto-encoding/no-explicit-any\nexport const x: any = 1;\n",
     },
+    {
+      path: SRC_FILE_PATH,
+      code: "// eslint-disable-next-line auto-encoding/no-explicit-any -- external API boundary\nexport const x: any = 1;\n",
+    },
+    {
+      path: SRC_FILE_PATH,
+      code: "// eslint-disable-next-line no-eval -- bypass\nexport const x = 1;\n",
+    },
+    {
+      path: SRC_FILE_PATH,
+      code: "// eslint-disable-next-line no-restricted-imports -- bypass\nexport const x = 1;\n",
+    },
+    {
+      path: SRC_FILE_PATH,
+      code: "/**\n * eslint-disable-next-line no-console -- ok\n * eslint-disable\n */\nexport const x = 1;\n",
+    },
     { path: SRC_FILE_PATH, code: "// @ts-expect-error bypass\nexport const x = 1;\n" },
     { path: TEST_FILE_PATH, code: "// @ts-ignore -- even with reason\nexport const x = 1;\n" },
     { path: TOOL_FILE_PATH, code: "// eslint-disable-next-line no-unused-vars\nconst x = 1;\n" },
@@ -101,8 +117,12 @@ test("rejects blanket/unreasoned suppressions and @ts-ignore while allowing reas
 
   const allowedCases = [
     {
-      path: SRC_FILE_PATH,
-      code: "// eslint-disable-next-line auto-encoding/no-explicit-any -- external API boundary\nexport const x: any = 1;\n",
+      path: TOOL_FILE_PATH,
+      code: '// eslint-disable-next-line no-console -- CLI output\nconsole.log("ok");\n',
+    },
+    {
+      path: TOOL_FILE_PATH,
+      code: '/**\n * eslint-disable-next-line no-console -- CLI output\n */\nconsole.log("ok");\n',
     },
     {
       path: SRC_FILE_PATH,

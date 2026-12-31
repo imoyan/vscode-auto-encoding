@@ -28,8 +28,8 @@ npm run check
 `npm run check` runs TypeScript (`tsc --noEmit`), ESLint (`eslint.config.mjs`), and unit tests together. Keep changes aligned with the existing module boundaries:
 
 - **Type safety**: Avoid `any`, non-null assertions (`!`), and double assertions (`as unknown as T`) in `src/`. Validate untrusted inputs with explicit runtime type guards and construct typed values directly (see `src/conversionBackup.ts`).
-- **No inline suppressions**: Do not add `eslint-disable`, `@ts-expect-error`, `@ts-ignore`, or `@ts-nocheck`. Fix the underlying type, runtime guard, or ESLint rule configuration instead.
-- **Comments**: In `src/`, reserve JSDoc (`/** ... */`) for exported public APIs and keep third-party `Source:` / `License:` / `@license` notices or `/// <reference` directives only when required. Express internal intent through clear naming, types, and unit tests under `test/`.
+- **Scoped suppressions**: Avoid `@ts-ignore`, `@ts-nocheck`, blanket `eslint-disable`, and unreasoned `@ts-expect-error`. Fix the underlying issue, or use `eslint-disable-next-line <rule> -- <reason>` / `@ts-expect-error -- <reason>` when a narrow non-safety suppression is needed (`reportUnusedDisableDirectives: "error"` is enabled).
+- **Comments**: Prefer clear naming, types, and tests; keep concise JSDoc on exported public APIs and notes explaining unchangeable external constraints or third-party notices.
 
 ## Adding a New Language (i18n)
 

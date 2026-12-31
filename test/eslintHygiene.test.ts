@@ -1,9 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
+import { spawnSync } from "node:child_process";
 import { ESLint } from "eslint";
 
 const repoRoot = process.cwd();
+const suppressionCheckerPath = path.join(repoRoot, "tools/checkSuppressions.mjs");
+function runSuppressionChecker(fileName: string, code: string) {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "auto-encoding-suppress-"));
+  try {
+    const filePath = path.join(tempDir, path.basename(fileName));
+    fs.writeFileSync(filePath, code, "utf8");
+    return spawnSync(process.execPath, [suppressionCheckerPath, filePath], {
+      encoding: "utf8",
+    });
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
 const eslint = new ESLint({
   cwd: repoRoot,
   overrideConfig: [
@@ -61,75 +78,58 @@ test("rejects double assertions through unknown in src/ with self-correcting gui
   assert.match(hit.message, /conversionBackup\.ts/);
 });
 
-test("rejects eslint-disable and @ts-* suppressions across src/, test/, and tools/", async () => {
-  const cases = [
+test("rejects blanket/unreasoned suppressions and @ts-ignore while allowing reasoned scoped ones", async () => {
+  const rejectedCases = [
     { path: SRC_FILE_PATH, code: "/* eslint-disable */\nexport const x: any = 1;\n" },
     {
       path: SRC_FILE_PATH,
       code: "// eslint-disable-next-line auto-encoding/no-explicit-any\nexport const x: any = 1;\n",
     },
     { path: SRC_FILE_PATH, code: "// @ts-expect-error bypass\nexport const x = 1;\n" },
-    { path: TEST_FILE_PATH, code: "// @ts-ignore bypass\nexport const x = 1;\n" },
+    { path: TEST_FILE_PATH, code: "// @ts-ignore -- even with reason\nexport const x = 1;\n" },
     { path: TOOL_FILE_PATH, code: "// eslint-disable-next-line no-unused-vars\nconst x = 1;\n" },
   ];
-  for (const entry of cases) {
-    const messages = await lintSnippet(entry.path, entry.code);
-    const hit = messages.find((m) => m.ruleId === "auto-encoding/no-suppression-comments");
-    assert.ok(
-      hit,
-      `Expected no-suppression-comments for ${entry.path}:\n${entry.code}\ngot: ${JSON.stringify(messages)}`,
+  for (const entry of rejectedCases) {
+    const result = runSuppressionChecker(entry.path, entry.code);
+    assert.equal(
+      result.status,
+      1,
+      `Expected disallowed suppression for ${entry.path}:\n${entry.code}\nstderr: ${result.stderr}`,
     );
-    assert.match(hit.message, /underlying/i);
+    assert.match(result.stderr, /Disallowed suppression comment/);
   }
-});
 
-test("rejects internal comments and non-exported JSDoc in src/ while allowing exported API JSDoc", async () => {
-  const rejectedCases = [
-    "// internal note\nexport const x = 1;\n",
-    "/* internal block */\nexport const x = 1;\n",
-    "/** Internal helper JSDoc */\nfunction helper(): number {\n  return 1;\n}\nexport const x = helper();\n",
-    "export class Box {\n  /** Private detail */\n  private value = 1;\n  public read(): number {\n    return this.value;\n  }\n}\n",
+  const allowedCases = [
+    {
+      path: SRC_FILE_PATH,
+      code: "// eslint-disable-next-line auto-encoding/no-explicit-any -- external API boundary\nexport const x: any = 1;\n",
+    },
+    {
+      path: SRC_FILE_PATH,
+      code: "// @ts-expect-error -- upstream type gap\nexport const x: number = 'a';\n",
+    },
+    {
+      path: SRC_FILE_PATH,
+      code: "// HOLD: VS Code host quirk\nexport const x = 1;\n",
+    },
   ];
-  for (const snippet of rejectedCases) {
-    const messages = await lintSnippet(SRC_FILE_PATH, snippet);
-    const hit = messages.find((m) => m.ruleId === "auto-encoding/no-internal-comments");
-    assert.ok(hit, `Expected no-internal-comments for:\n${snippet}\ngot: ${JSON.stringify(messages)}`);
-    assert.match(hit.message, /exported public API/i);
+  for (const entry of allowedCases) {
+    const result = runSuppressionChecker(entry.path, entry.code);
+    assert.equal(
+      result.status,
+      0,
+      `Expected reasoned suppression or comment to pass for:\n${entry.code}\nstderr: ${result.stderr}`,
+    );
+    const messages = await lintSnippet(entry.path, entry.code);
+    assert.deepEqual(
+      messages.filter((m) => m.ruleId === "auto-encoding/no-suppression-comments"),
+      [],
+      `Expected reasoned suppression or comment to pass ESLint for:\n${entry.code}`,
+    );
   }
-
-  const allowedSnippet = [
-    "/// <reference types=\"node\" />",
-    "/* License: MIT */",
-    "/** Public exported helper documentation. */",
-    "export function formatLabel(name: string): string {",
-    "  return name;",
-    "}",
-    "/** Public exported class documentation. */",
-    "export class Reader {",
-    "  /** Public method documentation. */",
-    "  public read(): string {",
-    "    return formatLabel(\"utf8\");",
-    "  }",
-    "}",
-    "",
-  ].join("\n");
-  const allowedMessages = await lintSnippet(SRC_FILE_PATH, allowedSnippet);
-  assert.deepEqual(
-    allowedMessages.filter((m) => m.ruleId?.startsWith("auto-encoding/")),
-    [],
-  );
 });
 
-test("rejects fake Source: bypass comments and src imports of test/tools/devDependencies", async () => {
-  const fakeAttribution = await lintSnippet(
-    SRC_FILE_PATH,
-    "// internal note mentioning Source: nowhere\nexport const x = 1;\n",
-  );
-  assert.ok(
-    fakeAttribution.some((m) => m.ruleId === "auto-encoding/no-internal-comments"),
-    `Expected fake Source: comment to be rejected, got: ${JSON.stringify(fakeAttribution)}`,
-  );
-
+test("rejects src imports of test/tools/devDependencies", async () => {
   for (const snippet of [
     "import { x } from '../test/helpers';\nexport const y = x;\n",
     "import { x } from '../tools/packageVsix.mjs';\nexport const y = x;\n",

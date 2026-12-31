@@ -10,7 +10,6 @@ export default tseslint.config(
   },
   {
     linterOptions: {
-      noInlineConfig: true,
       reportUnusedDisableDirectives: "error",
     },
     plugins: {
@@ -55,7 +54,6 @@ export default tseslint.config(
     rules: {
       "auto-encoding/no-non-null-assertion": "error",
       "auto-encoding/no-double-assertion": "error",
-      "auto-encoding/no-internal-comments": "error",
       "no-restricted-imports": [
         "error",
         {

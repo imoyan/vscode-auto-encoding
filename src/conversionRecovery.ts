@@ -244,7 +244,7 @@ export async function restoreLastConversion(
 
   const session = { sessionString, sessionUri, protectedKey, state, onFileTouched };
   const counts = { restored: 0, alreadyRestored: 0, skipped: 0, failed: 0, manual: 0 };
-  let inventoryProblem = false;
+  let inventoryProblem: boolean;
   try {
     const inventory = await inspectBackupPairs(sessionUri);
     inventoryProblem = inventory.incomplete;

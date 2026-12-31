@@ -64,12 +64,12 @@
     "test:host": "node tools/testExtensionHost.mjs"
   },
   "dependencies": {
-    "minimatch": "11.0.25"
+    "minimatch": "11.0.28"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
     "@types/node": "26.6.12",
-    "@types/vscode": "1.100.0",
+    "@types/vscode": "1.150.0",
     "@vscode/vsce": "4.1.1",
     "esbuild": "0.28.2",
     "eslint": "10.17.0",
